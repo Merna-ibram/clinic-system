@@ -1,4 +1,7 @@
 
+// Firebase project configuration
+// Keep this file limited to configuration; firebase.js initializes the app.
+
 export const firebaseConfig = {
   apiKey: "AIzaSyAzFfez-M62fvGwllCoFyTlGdn3RxvcRD4",
   authDomain: "clinic-system-c6452.firebaseapp.com",
