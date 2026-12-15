@@ -4,7 +4,7 @@
 import { db, doc, collection, writeBatch, serverTimestamp } from "./firebase.js";
 import { listDocs, where } from "./data.js";
 import { toast, waLink, download } from "./ui.js";
-import { isPptx, stampPptx, renderSlides } from "./pptx.js";
+import { isPptx, stampPptx, pptxToPdf } from "./pptx.js";
 
 const CHUNK = 700000;                      // حروف base64 في كل قطعة (حد المستند 1MB)
 export const MAX_FILE = 10 * 1024 * 1024;
@@ -102,18 +102,13 @@ export async function printDiet({patient, diet, kcal, weight}){
   if(slot){
     const blob = await loadDesign(diet, slot), m = diet.files[slot];
     if(isPptx(m.type, m.name)){
-      const {blob: out, ratio} = await stampPptx(blob, info({patient, kcal, weight}));
-      const {host, W, H} = await renderSlides(out, ratio);
-      const land = ratio <= 1, pw = land ? 1122 : 794, ph = land ? 794 : 1122, k = Math.min(pw / W, ph / H);
-      const pages = Array.from(host.querySelectorAll(":scope > div, :scope > div > div")).length ? host.innerHTML : "";
-      // كل سلايد في صفحة، متصغّرة/متكبّرة على قد الورقة
-      const slides = Array.from(host.querySelectorAll(".pptx-preview-slide-wrapper"));
-      const body = (slides.length ? slides.map(s => s.outerHTML) : [pages]).map(h => '<div class="pg"><div class="sl">' + h + "</div></div>").join("");
-      printHtml(diet.name, body, "@page{size:A4 " + (land ? "landscape" : "portrait") + ";margin:0}html,body{margin:0;padding:0}" +
-        ".pg{width:" + pw + "px;height:" + ph + "px;overflow:hidden;page-break-after:always;position:relative}" +
-        ".sl{position:absolute;top:0;left:0;transform-origin:top left;transform:scale(" + k + ") translate(" + ((pw / k - W) / 2) + "px,0);width:" + W + "px}" +
-        ".pptx-preview-slide-wrapper{margin:0!important;box-shadow:none!important}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}");
-      setTimeout(() => host.remove(), 90000);
+      const {blob: stamped, ratio} = await stampPptx(blob, info({patient, kcal, weight}));
+      const pdf = await pptxToPdf(stamped, ratio, diet.name + ".pdf");
+      const url = URL.createObjectURL(pdf);
+      const tab = window.open(url, "_blank");
+      if(!tab){ download(diet.name + ".pdf", pdf, "application/pdf"); toast("اتحمّل ملف PDF للطباعة."); }
+      else toast("اتجهّز ملف PDF ببيانات المريض. اطبعيه من الملف المفتوح.");
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
       return;
     }
     if(m.type === "application/pdf"){ window.open(URL.createObjectURL(blob), "_blank"); toast("الملف PDF، فتحته وإنت اطبعه من هناك."); return; }
@@ -138,7 +133,11 @@ export async function whatsappDiet({patient, diet, kcal, weight}){
   if(!slot){ open(intro + (diet.content ? "\n\n" + diet.content : "")); return; }
   let blob = await loadDesign(diet, slot); const m = diet.files[slot];
   let name = m.name;
-  if(isPptx(m.type, m.name)) blob = (await stampPptx(blob, info({patient, kcal, weight}))).blob;
+  if(isPptx(m.type, m.name)){
+    const stamped = await stampPptx(blob, info({patient, kcal, weight}));
+    blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
+    name = (diet.name || "النظام الغذائي") + ".pdf";
+  }
   const file = new File([blob], name, {type: blob.type || m.type});
   if(navigator.canShare && navigator.canShare({files: [file]})){
     try{ await navigator.share({files: [file], text: intro}); return; }
