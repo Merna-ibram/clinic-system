@@ -123,11 +123,12 @@ export async function printDiet({patient, diet, kcal, weight}){
     ".m{display:flex;flex-wrap:wrap;gap:4px 24px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px}.c{white-space:pre-wrap;font-size:16px}");
 }
 
-// واتساب: ملف «الواتساب» (وإلا ملف الطباعة). PowerPoint بيتحط فيه بيانات المريض.
-// موبايل: قايمة المشاركة بالملف. كمبيوتر: بيحمّل الملف ويفتح المحادثة.
+// واتساب: يفتح محادثة رقم المريض المسجل مباشرة، ويجهز الرسالة.
+// لو فيه ملف نظام غذائي، يتم تنزيله أولاً لإرفاقه داخل المحادثة بعد فتحها.
 export async function whatsappDiet({patient, diet, kcal, weight}){
+  const link = waLink(patient.phone);
+  if(!link){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
   const intro = "أهلاً " + patient.name + " 👋\nده النظام الغذائي الخاص بيك: " + diet.name + (kcal ? "\nالسعرات المستهدفة: " + kcal : "");
-  const link = waLink(patient.phone) || "https://wa.me/";
   const open = text => window.open(link + "?text=" + encodeURIComponent(text), "_blank", "noopener");
   const slot = hasFile(diet, "wa") ? "wa" : hasFile(diet, "print") ? "print" : null;
   if(!slot){ open(intro + (diet.content ? "\n\n" + diet.content : "")); return; }
@@ -139,11 +140,7 @@ export async function whatsappDiet({patient, diet, kcal, weight}){
     name = (diet.name || "النظام الغذائي") + ".pdf";
   }
   const file = new File([blob], name, {type: blob.type || m.type});
-  if(navigator.canShare && navigator.canShare({files: [file]})){
-    try{ await navigator.share({files: [file], text: intro}); return; }
-    catch(e){ if(e && e.name === "AbortError") return; }
-  }
   download(file.name, file, file.type);
-  toast("اتحمّل الملف. هيفتح الواتساب، ابعته كمرفق.", "warn");
-  setTimeout(() => open(intro), 600);
+  toast("اتحمّل ملف النظام. هتتفتح محادثة المريض مباشرة؛ أرفقي الملف واضغطي إرسال.", "warn");
+  setTimeout(() => open(intro), 700);
 }
