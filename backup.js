@@ -39,7 +39,8 @@ export async function backupPdf(date, onProgress){
   ];
   for(const p of patients){
     const base = [["الشكوى", p.complaint], ["العنوان", p.address], ["الوزن (كجم)", p.weight], ["الطول (سم)", p.height]].filter(r => r[1] != null && r[1] !== "");
-    const rows = [...base, ...medicalRows(PHYSIO, p.physio).map(r => ["🦴 " + r[0], r[1]]), ...medicalRows(NUTRITION, p.nutrition).map(r => ["🥗 " + r[0], r[1]])];
+    const rows = [...base, ...medicalRows(PHYSIO, p.physio).map(r => ["🦴 " + r[0], r[1]]), ...medicalRows(NUTRITION, p.nutrition).map(r => ["🥗 " + r[0], r[1]]),
+      ...(p.dietLog && p.dietLog.length ? [["📋 الأنظمة اللي أخدها", p.dietLog.map(e => e.date + " " + e.dietName + " (" + e.via + ")").join("\n")]] : [])];
     if(!rows.length) continue;
     blocks.push({head: [p.name + " — " + typeName(p.type), ""], rows});
   }
@@ -56,7 +57,7 @@ export async function backupPdf(date, onProgress){
     {h: "الموظفين (" + users.length + ")"},
     {head: ["الاسم", "الدور", "الإيميل", "الحالة"], rows: users.map(u => [u.name, u.role === "doctor" ? "دكتور" : "استقبال", u.email, u.active === false ? "موقوف" : "شغّال"]), empty: "لا يوجد."},
     {h: "الأنظمة الغذائية (" + diets.length + ")"},
-    {head: ["النظام", "تصميم", "المحتوى"], rows: diets.map(d => [d.name, d.hasDesign ? "نعم" : "لا", d.content]), empty: "لا يوجد."}
+    {head: ["النظام", "ملف الطباعة", "ملف الواتساب", "النص"], rows: diets.map(d => [d.name, d.files && d.files.print ? d.files.print.name : "—", d.files && d.files.wa ? d.files.wa.name : "—", d.content]), empty: "لا يوجد."}
   );
   return makePdf("clinic-backup-" + date + ".pdf", "🩺 نسخة احتياطية — العيادة", blocks, onProgress);
 }

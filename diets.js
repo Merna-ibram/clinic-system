@@ -1,11 +1,14 @@
-// الأنظمة الغذائية: حفظ (نص للطباعة + ملف تصميم للواتساب) وطباعة وإرسال
-// ملف التصميم بيتخزّن في Firestore مقسّم قطع (من غير Firebase Storage عشان يفضل مجاني).
+// الأنظمة الغذائية: كل نظام ليه ملف «للطباعة» وملف «للواتساب» (PowerPoint أو PDF أو صورة).
+// PowerPoint بيتحط فيه اسم المريض والوزن والتاريخ أوتوماتيك. الملفات بتتخزّن في Firestore مقسّمة قطع
+// (من غير Firebase Storage عشان يفضل مجاني).
 import { db, doc, collection, writeBatch, serverTimestamp } from "./firebase.js";
 import { listDocs, where } from "./data.js";
 import { toast, waLink, download } from "./ui.js";
+import { isPptx, stampPptx, renderSlides } from "./pptx.js";
 
-const CHUNK = 700000;              // حروف base64 في كل قطعة (حد المستند 1MB)
-export const MAX_DESIGN = 4 * 1024 * 1024;
+const CHUNK = 700000;                      // حروف base64 في كل قطعة (حد المستند 1MB)
+export const MAX_FILE = 10 * 1024 * 1024;
+export const SLOTS = {print: "للطباعة", wa: "للواتساب"};
 const cache = new Map();
 
 const blobToB64 = blob => new Promise((ok, no) => {
@@ -15,115 +18,133 @@ const blobToB64 = blob => new Promise((ok, no) => {
   r.readAsDataURL(blob);
 });
 
-async function shrinkImage(file){
-  const url = URL.createObjectURL(file);
-  try{
-    const img = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error("الصورة مش مفهومة.")); i.src = url; });
-    for(const [maxDim, q] of [[2000, .85], [1800, .75], [1500, .65], [1200, .6]]){
-      const k = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
-      const cv = document.createElement("canvas");
-      cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
-      const cx = cv.getContext("2d"); cx.fillStyle = "#fff"; cx.fillRect(0, 0, cv.width, cv.height); cx.drawImage(img, 0, 0, cv.width, cv.height);
-      const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", q));
-      if(blob && blob.size <= MAX_DESIGN) return blob;
-    }
-    throw new Error("الصورة كبيرة قوي حتى بعد التصغير.");
-  } finally { URL.revokeObjectURL(url); }
-}
-
-// بيجهّز ملف التصميم (صورة بتتصغّر أو PDF) → {b64, type, name, size}
+// بيجهّز الملف (PowerPoint / PDF / صورة) من غير ما يغيّر فيه حاجة → {b64, type, name, size}
 export async function prepareDesign(file){
-  // الملف بيتخزّن زي ما هو (نفس الاسم والصيغة). الصورة الكبيرة بس (فوق 4 ميجا) بتتصغّر وبتتحوّل JPG.
-  let blob = file, name = file.name;
-  if(file.type.startsWith("image/")){
-    if(file.size > MAX_DESIGN){ blob = await shrinkImage(file); name = name.replace(/\.[^.]+$/, "") + ".jpg"; }
-  } else if(file.type !== "application/pdf") throw new Error("التصميم لازم يكون صورة أو PDF.");
-  if(blob.size > MAX_DESIGN) throw new Error("الملف أكبر من 4 ميجا.");
-  return {b64: await blobToB64(blob), type: blob.type, name, size: blob.size};
+  const ok = isPptx(file.type, file.name) || file.type === "application/pdf" || file.type.startsWith("image/");
+  if(!ok) throw new Error("الملف لازم يكون PowerPoint (.pptx) أو PDF أو صورة.");
+  if(file.size > MAX_FILE) throw new Error("الملف أكبر من 10 ميجا.");
+  const type = isPptx(file.type, file.name) ? "application/vnd.openxmlformats-officedocument.presentationml.presentation" : file.type;
+  return {b64: await blobToB64(file), type, name: file.name, size: file.size};
 }
 
-// إضافة/تعديل نظام. design = ناتج prepareDesign، أو removeDesign لمسح التصميم الحالي.
-export async function saveDiet({id, name, content, design, removeDesign}){
+// إضافة/تعديل نظام. files = {print: ناتج prepareDesign | null, wa: ...}، remove = {print: bool, wa: bool}
+// old = النظام الحالي (لو تعديل)
+export async function saveDiet({id, old, name, content, files = {}, remove = {}}){
   const ref = id ? doc(db, "diets", id) : doc(collection(db, "diets"));
-  const b = writeBatch(db);
-  const data = {name, content};
-  if(design || removeDesign){
-    if(id) (await listDocs("dietDesigns", where("dietId", "==", id))).forEach(o => b.delete(doc(db, "dietDesigns", o.id)));
-    if(design){
-      let n = 0;
-      for(let i = 0; i < design.b64.length; i += CHUNK, n++)
-        b.set(doc(collection(db, "dietDesigns")), {dietId: ref.id, idx: n, data: design.b64.slice(i, i + CHUNK)});
-      Object.assign(data, {hasDesign: true, designName: design.name, designType: design.type, designSize: design.size, designVer: Date.now()});
-    } else Object.assign(data, {hasDesign: false, designName: "", designType: "", designSize: 0, designVer: Date.now()});
+  const meta = {...((old && old.files) || {})};
+  const writes = [];            // كل عنصر = دالة بتضيف على batch
+  for(const slot of Object.keys(SLOTS)){
+    const f = files[slot];
+    if(!f && !remove[slot]) continue;
+    if(id) (await listDocs("dietDesigns", where("dietId", "==", id))).filter(o => o.slot === slot)
+      .forEach(o => writes.push(b => b.delete(doc(db, "dietDesigns", o.id))));
+    if(f){
+      for(let i = 0, n = 0; i < f.b64.length; i += CHUNK, n++){
+        const part = f.b64.slice(i, i + CHUNK), idx = n;
+        writes.push(b => b.set(doc(collection(db, "dietDesigns")), {dietId: ref.id, slot, idx, data: part}));
+      }
+      meta[slot] = {name: f.name, type: f.type, size: f.size, ver: Date.now()};
+    } else delete meta[slot];
   }
-  if(id) b.update(ref, data); else b.set(ref, {hasDesign: false, ...data, createdAt: serverTimestamp()});
+  // كل batch بحجم صغير (حد الطلب 10MB)، ومستند النظام آخر حاجة
+  for(let i = 0; i < writes.length; i += 5){
+    const b = writeBatch(db); writes.slice(i, i + 5).forEach(w => w(b)); await b.commit();
+  }
+  const data = {name, content, files: meta};
+  const b = writeBatch(db);
+  if(id) b.update(ref, data); else b.set(ref, {...data, createdAt: serverTimestamp()});
   await b.commit();
-  cache.delete(ref.id);
+  [...Object.keys(SLOTS)].forEach(s => cache.delete(ref.id + ":" + s));
   return ref.id;
 }
 
 export async function deleteDiet(d){
-  const b = writeBatch(db);
-  (await listDocs("dietDesigns", where("dietId", "==", d.id))).forEach(o => b.delete(doc(db, "dietDesigns", o.id)));
-  b.delete(doc(db, "diets", d.id));
-  await b.commit(); cache.delete(d.id);
+  const parts = await listDocs("dietDesigns", where("dietId", "==", d.id));
+  for(let i = 0; i < parts.length; i += 400){
+    const b = writeBatch(db); parts.slice(i, i + 400).forEach(o => b.delete(doc(db, "dietDesigns", o.id))); await b.commit();
+  }
+  const b = writeBatch(db); b.delete(doc(db, "diets", d.id)); await b.commit();
 }
 
-// بيرجّع ملف التصميم كـ Blob (بيتخزّن مؤقتاً عشان الإرسال يبقى سريع)
-export function loadDesign(d){
-  if(!d || !d.hasDesign) return Promise.resolve(null);
-  const key = d.id + ":" + (d.designVer || 0);
-  const hit = cache.get(d.id);
-  if(hit && hit.key === key) return hit.p;
+// ملف الطباعة/الواتساب كـ Blob (بيتخزّن مؤقتاً عشان الإرسال يبقى سريع)
+export function loadDesign(d, slot = "wa"){
+  const m = d && d.files && d.files[slot];
+  if(!m) return Promise.resolve(null);
+  const key = d.id + ":" + slot, hit = cache.get(key);
+  if(hit && hit.ver === m.ver) return hit.p;
   const p = (async () => {
-    const parts = (await listDocs("dietDesigns", where("dietId", "==", d.id))).sort((a, b) => a.idx - b.idx);
-    if(!parts.length) throw new Error("ملف التصميم مش موجود.");
-    return (await fetch("data:" + (d.designType || "application/octet-stream") + ";base64," + parts.map(x => x.data).join(""))).blob();
+    const parts = (await listDocs("dietDesigns", where("dietId", "==", d.id))).filter(x => x.slot === slot).sort((a, b) => a.idx - b.idx);
+    if(!parts.length) throw new Error("الملف مش موجود.");
+    return (await fetch("data:" + (m.type || "application/octet-stream") + ";base64," + parts.map(x => x.data).join(""))).blob();
   })();
-  cache.set(d.id, {key, p}); p.catch(() => cache.delete(d.id));
+  cache.set(key, {ver: m.ver, p}); p.catch(() => cache.delete(key));
   return p;
 }
+export const hasFile = (d, slot) => !!(d && d.files && d.files[slot]);
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const info = ({patient, kcal, weight}) => ({name: patient.name, weight, kcal});
 
-// طباعة النظام بدون التصميم (نص بس) — بيفتح نافذة الطباعة
-export async function printDiet({patient, diet, kcal}){
-  let body;
-  if(diet.content && diet.content.trim()) body = '<div class="c">' + esc(diet.content) + "</div>";
-  else if(diet.hasDesign){
-    const blob = await loadDesign(diet);
-    if(blob.type === "application/pdf"){ window.open(URL.createObjectURL(blob), "_blank"); toast("النظام ده ملف PDF بس، فتحته وإنت اطبعه من هناك."); return; }
-    body = '<img src="' + URL.createObjectURL(blob) + '" style="max-width:100%">';
-  } else { toast("النظام ده فاضي، ضيف له نص من صفحة «الأنظمة الغذائية».", "err"); return; }
-  const html = '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + esc(diet.name) + '</title><style>' +
-    "body{font-family:Tahoma,Arial,sans-serif;color:#000;margin:24px;line-height:1.8}h1{font-size:22px;margin:0 0 6px}" +
-    ".m{display:flex;flex-wrap:wrap;gap:4px 24px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px;font-size:15px}" +
-    ".c{white-space:pre-wrap;font-size:16px}</style></head><body>" +
-    "<h1>" + esc(diet.name) + "</h1><div class=\"m\"><span>المريض: <b>" + esc(patient.name) + "</b></span>" +
-    (kcal ? "<span>السعرات المستهدفة: <b>" + esc(kcal) + "</b></span>" : "") +
-    "<span>التاريخ: " + new Date().toLocaleDateString("en-GB") + "</span></div>" + body + "</body></html>";
+function printHtml(title, body, css){
   const f = document.createElement("iframe");
   f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
   document.body.append(f);
-  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
-  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 400);
+  f.contentDocument.open();
+  f.contentDocument.write('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + esc(title) + "</title><style>" + css + "</style></head><body>" + body + "</body></html>");
+  f.contentDocument.close();
+  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 600);
+  return f;
 }
 
-// إرسال بالواتساب بالتصميم. موبايل: بيفتح قايمة المشاركة بالملف. كمبيوتر: بيحمّل التصميم ويفتح المحادثة.
-export async function whatsappDiet({patient, diet, kcal}){
+// طباعة: ملف «الطباعة» (PowerPoint بيتحط فيه بيانات المريض)، وإلا النص، وإلا ملف الواتساب.
+export async function printDiet({patient, diet, kcal, weight}){
+  const slot = hasFile(diet, "print") ? "print" : (diet.content && diet.content.trim()) ? null : hasFile(diet, "wa") ? "wa" : null;
+  if(slot){
+    const blob = await loadDesign(diet, slot), m = diet.files[slot];
+    if(isPptx(m.type, m.name)){
+      const {blob: out, ratio} = await stampPptx(blob, info({patient, kcal, weight}));
+      const {host, W, H} = await renderSlides(out, ratio);
+      const land = ratio <= 1, pw = land ? 1122 : 794, ph = land ? 794 : 1122, k = Math.min(pw / W, ph / H);
+      const pages = Array.from(host.querySelectorAll(":scope > div, :scope > div > div")).length ? host.innerHTML : "";
+      // كل سلايد في صفحة، متصغّرة/متكبّرة على قد الورقة
+      const slides = Array.from(host.querySelectorAll(".pptx-preview-slide-wrapper"));
+      const body = (slides.length ? slides.map(s => s.outerHTML) : [pages]).map(h => '<div class="pg"><div class="sl">' + h + "</div></div>").join("");
+      printHtml(diet.name, body, "@page{size:A4 " + (land ? "landscape" : "portrait") + ";margin:0}html,body{margin:0;padding:0}" +
+        ".pg{width:" + pw + "px;height:" + ph + "px;overflow:hidden;page-break-after:always;position:relative}" +
+        ".sl{position:absolute;top:0;left:0;transform-origin:top left;transform:scale(" + k + ") translate(" + ((pw / k - W) / 2) + "px,0);width:" + W + "px}" +
+        ".pptx-preview-slide-wrapper{margin:0!important;box-shadow:none!important}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}");
+      setTimeout(() => host.remove(), 90000);
+      return;
+    }
+    if(m.type === "application/pdf"){ window.open(URL.createObjectURL(blob), "_blank"); toast("الملف PDF، فتحته وإنت اطبعه من هناك."); return; }
+    printHtml(diet.name, '<img src="' + URL.createObjectURL(blob) + '" style="max-width:100%">', "body{margin:0}");
+    return;
+  }
+  if(!(diet.content && diet.content.trim())){ toast("النظام ده مفيهوش ملف ولا نص للطباعة.", "err"); return; }
+  printHtml(diet.name, "<h1>" + esc(diet.name) + '</h1><div class="m"><span>المريض: <b>' + esc(patient.name) + "</b></span>" +
+    (weight ? "<span>الوزن: <b>" + esc(weight) + " كجم</b></span>" : "") + (kcal ? "<span>السعرات: <b>" + esc(kcal) + "</b></span>" : "") +
+    "<span>التاريخ: " + new Date().toLocaleDateString("en-GB") + '</span></div><div class="c">' + esc(diet.content) + "</div>",
+    "body{font-family:Tahoma,Arial,sans-serif;margin:24px;line-height:1.8}h1{font-size:22px;margin:0 0 6px}" +
+    ".m{display:flex;flex-wrap:wrap;gap:4px 24px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px}.c{white-space:pre-wrap;font-size:16px}");
+}
+
+// واتساب: ملف «الواتساب» (وإلا ملف الطباعة). PowerPoint بيتحط فيه بيانات المريض.
+// موبايل: قايمة المشاركة بالملف. كمبيوتر: بيحمّل الملف ويفتح المحادثة.
+export async function whatsappDiet({patient, diet, kcal, weight}){
   const intro = "أهلاً " + patient.name + " 👋\nده النظام الغذائي الخاص بيك: " + diet.name + (kcal ? "\nالسعرات المستهدفة: " + kcal : "");
   const link = waLink(patient.phone) || "https://wa.me/";
   const open = text => window.open(link + "?text=" + encodeURIComponent(text), "_blank", "noopener");
-  if(!diet.hasDesign){
-    open(intro + (diet.content ? "\n\n" + diet.content : "")); return;
-  }
-  const blob = await loadDesign(diet);
-  const file = new File([blob], diet.designName || ("diet." + (blob.type === "application/pdf" ? "pdf" : "jpg")), {type: blob.type});
+  const slot = hasFile(diet, "wa") ? "wa" : hasFile(diet, "print") ? "print" : null;
+  if(!slot){ open(intro + (diet.content ? "\n\n" + diet.content : "")); return; }
+  let blob = await loadDesign(diet, slot); const m = diet.files[slot];
+  let name = m.name;
+  if(isPptx(m.type, m.name)) blob = (await stampPptx(blob, info({patient, kcal, weight}))).blob;
+  const file = new File([blob], name, {type: blob.type || m.type});
   if(navigator.canShare && navigator.canShare({files: [file]})){
     try{ await navigator.share({files: [file], text: intro}); return; }
     catch(e){ if(e && e.name === "AbortError") return; }
   }
   download(file.name, file, file.type);
-  toast("اتحمّل ملف التصميم. هيفتح الواتساب، ابعته كمرفق.", "warn");
+  toast("اتحمّل الملف. هيفتح الواتساب، ابعته كمرفق.", "warn");
   setTimeout(() => open(intro), 600);
 }

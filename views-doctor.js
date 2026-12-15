@@ -182,51 +182,61 @@ export async function staffPage(c, {user}){
 }
 
 // ---------- الأنظمة الغذائية ----------
+const SLOT_HELP = {print: "ملف الطباعة (PowerPoint بدون تصميم)", wa: "ملف الواتساب (PowerPoint بالتصميم)"};
 export async function dietsPage(c){
   c.append(h("h2", {}, "الأنظمة الغذائية"),
-    h("p", {class: "muted"}, "ارفع أنظمتك هنا وبعدين اختار النظام المناسب لكل مريض من ملف التغذية. «النص» هو اللي بيتطبع (من غير تصميم)، و«ملف التصميم» (صورة أو PDF) هو اللي بيتبعت بالواتساب."));
+    h("p", {class: "muted"}, "ارفع كل نظام كملف PowerPoint (.pptx): واحد للطباعة وواحد للواتساب (أو واحد بس). اكتب {{الاسم}} و{{الوزن}} و{{التاريخ}} في أي مكان جوه الملف وهيتبدّلوا ببيانات المريض، ولو ماكتبتهمش هضيفهم في شريط أسفل أول سلايد. ممكن كمان ترفع PDF أو صورة (بتتبعت زي ما هي)."));
   const box = h("div", {});
   const nm = h("input", {type: "text", placeholder: "اسم النظام (مثلاً: كيتو 1500 سعر)", required: true});
-  const txt = h("textarea", {rows: 6, placeholder: "نص النظام للطباعة: الوجبات والكميات والتعليمات..."});
-  const file = h("input", {type: "file", accept: "image/*,application/pdf"});
+  const txt = h("textarea", {rows: 3, placeholder: "نص بديل للطباعة لو مفيش ملف (اختياري)"});
+  const accept = ".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/pdf,image/*";
+  const fp = h("input", {type: "file", accept}), fw = h("input", {type: "file", accept});
   const msg = h("p", {class: "hint"});
   const form = h("form", {class: "card", onsubmit: async ev => {
     ev.preventDefault(); const btn = form.querySelector("button[type=submit]"); btn.disabled = true; msg.className = "hint"; msg.textContent = "جاري الرفع...";
     try{
-      const design = file.files[0] ? await prepareDesign(file.files[0]) : null;
-      if(!design && !txt.value.trim()) throw new Error("اكتب نص النظام أو ارفع ملف تصميم.");
-      await saveDiet({name: nm.value.trim(), content: txt.value.trim(), design});
+      const files = {print: fp.files[0] ? await prepareDesign(fp.files[0]) : null, wa: fw.files[0] ? await prepareDesign(fw.files[0]) : null};
+      if(!files.print && !files.wa && !txt.value.trim()) throw new Error("ارفع ملف واحد على الأقل (أو اكتب نص).");
+      await saveDiet({name: nm.value.trim(), content: txt.value.trim(), files});
       toast("اتضاف النظام ✓"); msg.textContent = ""; form.reset(); draw();
     }catch(e){ msg.className = "hint err"; msg.textContent = errText(e); }
     btn.disabled = false;
-  }}, h("h3", {style: "margin-top:0"}, "إضافة نظام غذائي"), nm, field("نص النظام (للطباعة)", txt),
-    field("ملف التصميم (للواتساب) — صورة أو PDF، اختياري", file), h("button", {class: "pri", type: "submit"}, "⬆️ رفع النظام"), msg);
+  }}, h("h3", {style: "margin-top:0"}, "إضافة نظام غذائي"), nm,
+    field(SLOT_HELP.print, fp), field(SLOT_HELP.wa, fw), field("نص بديل للطباعة (اختياري)", txt),
+    h("button", {class: "pri", type: "submit"}, "⬆️ رفع النظام"), msg);
   c.append(form, box);
   async function draw(){
     const list = await listDocs("diets"); list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
     box.replaceChildren(...list.map(d => {
-      const n = h("input", {type: "text", value: d.name}), t = h("textarea", {rows: 5, value: d.content || ""});
-      const nf = h("input", {type: "file", accept: "image/*,application/pdf"});
-      const rm = h("input", {type: "checkbox"});
-      const kb = Math.max(1, Math.round((d.designSize || 0) / 1024));
-      return h("div", {class: "card dietcard"}, field("الاسم", n), field("النص (للطباعة)", t),
-        d.hasDesign ? h("div", {class: "row2"}, h("span", {class: "grow"}, "🎨 التصميم: " + (d.designName || "ملف") + " (" + kb + " ك.ب)"),
-          h("button", {type: "button", class: "mini", onclick: async () => {
-            try{ const u = URL.createObjectURL(await loadDesign(d)); window.open(u, "_blank") || toast("المتصفح منع فتح النافذة", "err"); }catch(e){ toast(errText(e), "err"); }
-          }}, "عرض"),
-          h("label", {class: "chip"}, rm, h("span", {}, "شيل التصميم"))) : h("p", {class: "hint"}, "مفيش ملف تصميم (الواتساب هيبعت النص بس)."),
-        field(d.hasDesign ? "استبدال التصميم" : "إضافة تصميم", nf),
+      const n = h("input", {type: "text", value: d.name}), t = h("textarea", {rows: 3, value: d.content || ""});
+      const slots = {};
+      const slotRow = slot => {
+        const m = d.files && d.files[slot], nf = h("input", {type: "file", accept}), rm = h("input", {type: "checkbox"});
+        slots[slot] = {nf, rm};
+        return h("div", {class: "slotbox"}, h("b", {}, SLOT_HELP[slot]),
+          m ? h("div", {class: "row2"}, h("span", {class: "grow"}, "📎 " + m.name + " (" + Math.max(1, Math.round((m.size || 0) / 1024)) + " ك.ب)"),
+            h("button", {type: "button", class: "mini", onclick: async () => {
+              try{ const u = URL.createObjectURL(await loadDesign(d, slot)); const a = h("a", {href: u, download: m.name, target: "_blank"}); document.body.append(a); a.click(); a.remove(); }
+              catch(e){ toast(errText(e), "err"); }
+            }}, "تحميل"),
+            h("label", {class: "chip"}, rm, h("span", {}, "شيل"))) : h("small", {class: "muted"}, "مفيش ملف."),
+          field(m ? "استبدال" : "إضافة", nf));
+      };
+      return h("div", {class: "card dietcard"}, field("الاسم", n), slotRow("print"), slotRow("wa"), field("نص بديل للطباعة", t),
         h("div", {class: "row2"},
           h("button", {class: "pri", onclick: async ev => {
             const b = ev.currentTarget; b.disabled = true;
             try{
-              const design = nf.files[0] ? await prepareDesign(nf.files[0]) : null;
-              await saveDiet({id: d.id, name: n.value.trim(), content: t.value.trim(), design, removeDesign: !design && rm.checked});
+              const files = {}, remove = {};
+              for(const s of ["print", "wa"]){
+                const x = slots[s]; files[s] = x.nf.files[0] ? await prepareDesign(x.nf.files[0]) : null; remove[s] = !files[s] && x.rm.checked;
+              }
+              await saveDiet({id: d.id, old: d, name: n.value.trim(), content: t.value.trim(), files, remove});
               toast("اتحفظ ✓"); draw();
             }catch(e){ toast(errText(e), "err"); b.disabled = false; }
           }}, "حفظ"),
           h("button", {class: "danger", onclick: async () => {
-            if(!confirm("تمسح النظام «" + d.name + "»؟ المرضى اللي مختارينه هيفضل اسمه عندهم لكن مش هيتطبع.")) return;
+            if(!confirm("تمسح النظام «" + d.name + "»؟ سجل المرضى هيفضل محفوظ باسمه.")) return;
             try{ await deleteDiet(d); draw(); }catch(e){ toast(errText(e), "err"); }
           }}, "حذف")));
     }), list.length ? null : h("p", {class: "muted"}, "لسه مفيش أنظمة. ارفع أول نظام فوق."));

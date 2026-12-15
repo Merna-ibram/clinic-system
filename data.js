@@ -106,16 +106,8 @@ export async function deleteVisit(visit, restoreStock = true){
   });
 }
 
-// مسح مريض بالكامل (للدكتور): زياراته (من غير ما ترجّع الأدوية للمخزن) + دفعاته + ملفه
+// مسح مريض (للدكتور): بيتمسح ملفه بس. الزيارات والدفعات بتفضل زي ما هي (فيها اسمه) عشان الحسابات والتقارير ماتتأثرش.
 export async function deletePatient(p){
-  const vs = await listDocs("visits", where("patientId", "==", p.id));
-  for(const v of vs) await deleteVisit(v, false);   // الأدوية اللي اتصرفت فعلاً ماترجعش للمخزن
-  const ps = await listDocs("payments", where("patientId", "==", p.id));
-  for(let i = 0; i < ps.length; i += 400){
-    const b = writeBatch(db);
-    ps.slice(i, i + 400).forEach(x => b.delete(doc(db, "payments", x.id)));
-    await b.commit();
-  }
   await deleteDoc(doc(db, "patients", p.id));
 }
 // شيل المريض من قسم واحد بس. لو كان في القسم ده بس = يتمسح كله. لو في الاتنين = يفضل في التاني.

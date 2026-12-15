@@ -63,9 +63,9 @@ export async function patientsList(c, {arg, user}){
   // 🗑️ في قسم معيّن: بيشيله من القسم ده بس (لو في الاتنين يفضل في التاني). في «كل المرضى»: بيمسحه من كله.
   const trash = async p => {
     const both = p.type === "both", full = !type || !both;
-    const msg = !type ? "تمسح «" + p.name + "» نهائياً من كل الأقسام؟\nهتتمسح كمان كل زياراته ودفعاته.\n\nمتأكد؟"
+    const msg = !type ? "تمسح «" + p.name + "» نهائياً من كل الأقسام؟\nزياراته ودفعاته هتفضل محفوظة في الحسابات والتقارير.\n\nمتأكد؟"
       : both ? "تشيل «" + p.name + "» من " + typeName(type) + " بس؟\nهيفضل في " + typeName(type === "physio" ? "nutrition" : "physio") + " ومش هيتمسح من كل المرضي.\n\nمتأكد؟"
-      : "تمسح «" + p.name + "» نهائياً؟\nهو في " + typeName(type) + " بس، فهيتمسح من كل المرضى كمان مع زياراته ودفعاته.\n\nمتأكد؟";
+      : "تمسح «" + p.name + "» نهائياً؟\nهو في " + typeName(type) + " بس، فهيتمسح من كل المرضى كمان. زياراته ودفعاته هتفضل محفوظة في الحسابات والتقارير.\n\nمتأكد؟";
     if(!confirm(msg)) return;
     try{
       if(!type) await deletePatient(p); else await removeFromType(p, type);
@@ -310,19 +310,40 @@ function clinicalCard(patient, key, user, lastW, reload, diets){
     f.refs.kcal.closest("label").after(box);
     f.refs.height.addEventListener("input", upd); f.refs.activity.addEventListener("change", upd); upd();
 
-    // النظام الغذائي: طباعة (من غير تصميم) / واتساب (بالتصميم)
+    // النظام الغذائي: طباعة / واتساب (PowerPoint بيتحط فيه الاسم والوزن والتاريخ) + سجل الأنظمة اللي المريض أخدها
     const sel = f.refs.dietId, cur = () => diets.find(d => d.id === sel.value);
-    const run = fn => async ev => {
+    const log = [...(patient.dietLog || [])];
+    const warn = h("div", {class: "hint err"}), logBox = h("div", {class: "dietlog"});
+    const saveLog = () => updateDoc(doc(db, "patients", patient.id), {dietLog: log});
+    const drawLog = () => {
+      const d = cur(), prev = d && log.filter(e => e.dietId === d.id).pop();
+      warn.textContent = prev ? "⚠️ المريض أخد النظام ده قبل كده (" + prev.date + "). اختار نظام تاني لو مش عايز تكرره." : "";
+      logBox.replaceChildren(h("b", {}, "📋 الأنظمة اللي أخدها (" + log.length + ")"),
+        ...(log.length ? log.map((e, i) => [e, i]).reverse().map(([e, i]) => h("div", {class: "logrow"},
+          h("span", {class: "grow"}, e.date + " • " + e.dietName + " • " + e.via + (e.by ? " • " + e.by : "")),
+          h("button", {type: "button", class: "trash", title: "شيل من السجل", onclick: async () => {
+            if(!confirm("تشيل «" + e.dietName + "» من سجل المريض؟")) return;
+            try{ log.splice(i, 1); await saveLog(); drawLog(); }catch(err){ toast(errText(err), "err"); }
+          }}, "✕"))) : [h("small", {class: "muted"}, "لسه ماخدش أي نظام.")]));
+    };
+    const addLog = async (d, via) => { log.push({dietId: d.id, dietName: d.name, date: today(), via, by: user.name}); await saveLog(); drawLog(); };
+    const run = (fn, via) => async ev => {
       const d = cur(); if(!d){ toast("اختار النظام الأول.", "err"); return; }
+      const prev = log.filter(e => e.dietId === d.id).pop();
+      if(prev && !confirm("المريض أخد «" + d.name + "» قبل كده يوم " + prev.date + ".\nتكرره تاني؟")) return;
       const b = ev.currentTarget; b.disabled = true;
-      try{ await fn({patient, diet: d, kcal: f.refs.kcal.value}); }catch(e){ toast(errText(e), "err"); }
+      try{ await fn({patient, diet: d, kcal: f.refs.kcal.value, weight: lastW}); await addLog(d, via); }catch(e){ toast(errText(e), "err"); }
       b.disabled = false;
     };
-    sel.closest("label").after(h("div", {class: "row2 dietbar"},
-      h("button", {type: "button", onclick: run(printDiet)}, "🖨️ طباعة (بدون تصميم)"),
-      h("button", {type: "button", onclick: run(whatsappDiet)}, "📲 واتساب (بالتصميم)")));
-    sel.addEventListener("change", () => { const d = cur(); if(d) loadDesign(d).catch(() => {}); });   // تحميل مسبق عشان الإرسال يبقى سريع
-    if(cur()) loadDesign(cur()).catch(() => {});
+    sel.closest("label").after(warn, h("div", {class: "row2 dietbar"},
+      h("button", {type: "button", onclick: run(printDiet, "طباعة")}, "🖨️ طباعة"),
+      h("button", {type: "button", onclick: run(whatsappDiet, "واتساب")}, "📲 واتساب"),
+      h("button", {type: "button", class: "mini", title: "سجّل إنه أخد النظام من غير إرسال", onclick: async () => {
+        const d = cur(); if(!d){ toast("اختار النظام الأول.", "err"); return; }
+        try{ await addLog(d, "يدوي"); toast("اتسجّل ✓"); }catch(e){ toast(errText(e), "err"); }
+      }}, "📝 سجّل")), logBox);
+    sel.addEventListener("change", () => { drawLog(); const d = cur(); if(d){ loadDesign(d, "wa").catch(() => {}); loadDesign(d, "print").catch(() => {}); } });   // تحميل مسبق عشان الإرسال يبقى سريع
+    drawLog(); if(cur()){ loadDesign(cur(), "wa").catch(() => {}); loadDesign(cur(), "print").catch(() => {}); }
   }
   const btn = h("button", {class: "pri", onclick: async () => {
     btn.disabled = true;
