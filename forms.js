@@ -60,13 +60,16 @@ export const NUTRITION = [
   {t: "h", label: "التقييم والخطة"},
   {k: "assessment", label: "التقييم", type: "textarea"},
   {k: "kcal", label: "السعرات المستهدفة", type: "number"},
+  {k: "dietId", label: "النظام الغذائي", type: "diet"},
   {k: "plan", label: "الخطة الغذائية والتوصيات", type: "textarea"},
   {k: "followUp", label: "موعد المتابعة", type: "text"}
 ];
 
 // بيبني الفورم ويرجّع {el, collect, refs}
-export function buildForm(spec, data){
+// ctx.diets = الأنظمة الغذائية المرفوعة (بتظهر في خانة «النظام الغذائي»)
+export function buildForm(spec, data, ctx){
   data = data || {};
+  ctx = ctx || {};
   const refs = {};
   const el = h("div", {class: "clin"});
   for(const f of spec){
@@ -76,6 +79,13 @@ export function buildForm(spec, data){
     if(f.type === "textarea") input = h("textarea", {rows: 2, value: v || ""});
     else if(f.type === "number") input = h("input", {type: "number", step: "any", min: f.min, max: f.max, value: v == null ? "" : v});
     else if(f.type === "select") input = h("select", {value: v || ""}, h("option", {value: ""}, "—"), f.opts.map(o => h("option", {value: o}, o)));
+    else if(f.type === "diet"){
+      const ds = ctx.diets || [];
+      input = h("select", {value: v || ""}, h("option", {value: ""}, ds.length ? "— اختار النظام —" : "— مفيش أنظمة مرفوعة (من صفحة «الأنظمة الغذائية») —"),
+        ds.map(d => h("option", {value: d.id}, d.name)));
+      if(v && !ds.some(d => d.id === v)) input.append(h("option", {value: v}, (data.dietName || "نظام محذوف") + " (محذوف)"));
+      input.value = v || "";
+    }
     else if(f.type === "multi"){
       const sel = new Set(v || []);
       input = h("div", {class: "chips"}, f.opts.map(o => h("label", {class: "chip"},
@@ -91,6 +101,7 @@ export function buildForm(spec, data){
       const i = refs[f.k];
       if(f.type === "multi") out[f.k] = [...i.querySelectorAll("input:checked")].map(x => x.value);
       else if(f.type === "number") out[f.k] = i.value === "" ? null : Number(i.value);
+      else if(f.type === "diet"){ out[f.k] = i.value; out.dietName = i.value ? i.selectedOptions[0].textContent.replace(/ \(محذوف\)$/, "") : ""; }
       else out[f.k] = i.value.trim();
     }
     return out;

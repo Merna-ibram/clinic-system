@@ -43,9 +43,22 @@ export function errText(e){
 }
 export const field = (label, input) => h("label", {class: "f"}, h("span", {}, label), input);
 export const badge = (text, cls) => h("span", {class: "badge " + (cls || "")}, text);
-export const typeName = t => t === "physio" ? "علاج طبيعي" : t === "nutrition" ? "تغذية علاجية" : (t || "");
+export const typeName = t => t === "physio" ? "علاج طبيعي" : t === "nutrition" ? "تغذية علاجية" : t === "both" ? "علاج طبيعي + تغذية" : (t || "");
+// المريض ممكن يكون في قسم واحد أو الاتنين (type = physio | nutrition | both)
+export const hasType = (p, t) => !!p && (p.type === t || p.type === "both");
+export const typeFrom = (physio, nutrition) => physio && nutrition ? "both" : nutrition ? "nutrition" : "physio";
+export const genderName = g => g === "male" ? "ذكر" : g === "female" ? "أنثى" : "";
+export const waLink = p => { let n = String(p || "").replace(/\D/g, ""); if(n.startsWith("0")) n = "20" + n.slice(1); return n ? "https://wa.me/" + n : ""; };
+const loaded = {};
+export function loadScript(src){
+  return loaded[src] || (loaded[src] = new Promise((ok, no) => {
+    const s = document.createElement("script"); s.src = src; s.onload = ok;
+    s.onerror = () => { delete loaded[src]; no(new Error("مقدرتش أحمّل مكتبة من الإنترنت.")); };
+    document.head.append(s);
+  }));
+}
 export function download(name, text, mime){
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], {type: mime || "application/json"}));
+  a.href = URL.createObjectURL(text instanceof Blob ? text : new Blob([text], {type: mime || "application/json"}));
   a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }

@@ -7,11 +7,11 @@ const root = document.getElementById("app");
 let user = null;
 
 const NAV = {
-  doctor: [["home", "الرئيسية"], ["patients/physio", "علاج طبيعي"], ["patients/nutrition", "تغذية علاجية"], ["patients", "كل المرضى"],
+  doctor: [["home", "الرئيسية"], ["patients/physio", "علاج طبيعي"], ["patients/nutrition", "تغذية علاجية"], ["diets", "الأنظمة الغذائية"], ["patients", "كل المرضى"],
     ["new-patient", "مريض جديد"], ["today", "النهاردة"], ["meds", "الأدوية"], ["services", "الجلسات والأسعار"], ["report", "التقرير"], ["staff", "الموظفين"]],
   reception: [["new-patient", "مريض جديد"], ["patients", "المرضى"], ["today", "زياراتي النهاردة"]]
 };
-const DOCTOR_ONLY = ["home", "meds", "services", "report", "staff"];
+const DOCTOR_ONLY = ["home", "meds", "services", "report", "staff", "diets"];
 
 if(!configReady){
   root.replaceChildren(h("div", {class: "card"}, h("h3", {}, "⚙️ الإعداد ناقص"),
@@ -66,7 +66,7 @@ function route(){
     h("header", {}, h("b", {}, "🩺 " + (user.role === "doctor" ? "الدكتور" : "الاستقبال") + " — " + user.name),
       h("button", {class: "mini", onclick: () => signOut(auth)}, "خروج")), nav, view);
   const ctx = {user, arg, go: p => { location.hash = "#/" + p; }};
-  const pages = {home: D.home, meds: D.medsPage, services: D.servicesPage, report: D.reportPage, staff: D.staffPage,
+  const pages = {home: D.home, diets: D.dietsPage, meds: D.medsPage, services: D.servicesPage, report: D.reportPage, staff: D.staffPage,
     "new-patient": V.newPatient, patients: V.patientsList, patient: V.patientPage, today: V.todayPage};
   const fn = pages[page] || (user.role === "doctor" ? D.home : V.newPatient);
   Promise.resolve(fn(view, ctx)).catch(e => { view.replaceChildren(h("div", {class: "alert"}, errText(e))); console.error(e); });

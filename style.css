@@ -56,3 +56,14 @@ summary{font-weight:700;cursor:pointer;font-size:17px;margin-bottom:6px}
 .toast{background:#1f2937;color:#fff;padding:11px 14px;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.25)}
 .toast.err{background:var(--bad)}.toast.warn{background:#b45309}
 @media print{header,nav,.noprint,button,#toasts{display:none!important}body{background:#fff;color:#000}.card,.stats>div{border-color:#999}}
+
+.radios.two .chip{flex:1;justify-content:center;padding:10px 11px;font-size:15px}
+.chip:has(input:checked){background:var(--hl);border-color:var(--accent);color:var(--accent2);font-weight:600}
+.list .row .rowlink{flex:1;min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;text-decoration:none;color:var(--text)}
+button.trash{background:none;border-color:transparent;font-size:19px;padding:4px 8px;line-height:1}
+button.trash:hover{border-color:var(--bad);background:var(--warnbg)}
+.kcalbox{margin:8px 0 12px;padding:10px 12px;background:var(--hl);border:1px solid var(--border);border-radius:10px}
+.kline{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px}.kline b{color:var(--accent2);font-size:17px}
+.dietbar{margin:0 0 12px}.dietbar button{flex:1}
+.dietcard textarea{min-height:110px}
+@media print{.kcalbox,.dietbar{display:none!important}}

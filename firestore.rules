@@ -21,7 +21,7 @@ service cloud.firestore {
       allow read: if isStaff();
       allow create: if isStaff() && request.resource.data.createdBy == request.auth.uid;
       allow update: if isDoctor() || (isStaff() && onlyChanges(
-        ['name','age','address','weight','complaint','phone','type','sessionsCount','balanceDue','lastVisit']));
+        ['name','age','address','weight','height','gender','complaint','phone','type','sessionsCount','balanceDue','lastVisit','finished','renewedAt']));
       allow delete: if isDoctor();
     }
 
@@ -46,6 +46,14 @@ service cloud.firestore {
       allow create, delete: if isDoctor();
       allow update: if isDoctor() || (isStaff() && onlyChanges(['qty'])
         && request.resource.data.qty >= 0 && request.resource.data.qty <= resource.data.qty);
+    }
+
+    // الأنظمة الغذائية (النص + ملف التصميم مقسّم قطع): الدكتور بس
+    match /diets/{id} {
+      allow read, write: if isDoctor();
+    }
+    match /dietDesigns/{id} {
+      allow read, write: if isDoctor();
     }
 
     // الجلسات والأسعار: الدكتور بس يعدّل

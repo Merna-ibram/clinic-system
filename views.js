@@ -1,12 +1,23 @@
 // صفحات الاستقبال + ملف المريض (مشتركة مع الدكتور)
-import { h, money, today, toast, errText, field, badge, typeName } from "./ui.js";
+import { h, money, today, toast, errText, field, badge, typeName, hasType, typeFrom, genderName, waLink } from "./ui.js";
 import { db, doc, collection, addDoc, updateDoc, serverTimestamp } from "./firebase.js";
-import { listDocs, getOne, saveVisit, collectPayment, deleteVisit, where, LOW_STOCK } from "./data.js";
+import { listDocs, getOne, saveVisit, collectPayment, deleteVisit, removeFromType, deletePatient, where, LOW_STOCK } from "./data.js";
 import { buildForm, PHYSIO, NUTRITION } from "./forms.js";
-import { bmi, bmiLabel, summarize } from "./calc.js";
-
-const waLink = p => { let n = String(p || "").replace(/\D/g, ""); if(n.startsWith("0")) n = "20" + n.slice(1); return n ? "https://wa.me/" + n : ""; };
+import { bmi, bmiLabel, bmr, ACTIVITY, summarize, isFinished, nextEnd } from "./calc.js";
+import { printDiet, whatsappDiet, loadDesign } from "./diets.js";
 const secs = x => (x && x.createdAt && x.createdAt.seconds) || 0;
+
+// ---------- عناصر مشتركة: النوع (ذكر/أنثى) + القسم (علاج طبيعي / تغذية / الاتنين) ----------
+function genderPick(value){
+  const chip = (v, t) => h("label", {class: "chip"}, h("input", {type: "radio", name: "gender", value: v, checked: value === v, required: true}), h("span", {}, t));
+  return h("div", {class: "f"}, h("span", {}, "النوع"), h("div", {class: "radios two"}, chip("male", "ذكر"), chip("female", "أنثى")));
+}
+function typePick(type){
+  const chip = (n, t, on) => h("label", {class: "chip"}, h("input", {type: "checkbox", name: n, checked: on}), h("span", {}, t));
+  return h("div", {class: "f"}, h("span", {}, "القسم (ممكن الاتنين مع بعض)"),
+    h("div", {class: "radios two"}, chip("t_physio", "علاج طبيعي", hasType({type}, "physio")), chip("t_nutrition", "تغذية علاجية", hasType({type}, "nutrition"))));
+}
+const readType = fd => fd.get("t_physio") || fd.get("t_nutrition") ? typeFrom(!!fd.get("t_physio"), !!fd.get("t_nutrition")) : null;
 
 // ---------- تسجيل مريض جديد ----------
 export async function newPatient(c, {user, go}){
@@ -15,47 +26,77 @@ export async function newPatient(c, {user, go}){
   const form = h("form", {class: "card", onsubmit: async ev => {
     ev.preventDefault();
     const fd = new FormData(form), btn = form.querySelector("button[type=submit]");
+    const type = readType(fd);
+    if(!type){ toast("اختار علاج طبيعي أو تغذية (أو الاتنين).", "err"); return; }
     btn.disabled = true;
     try{
       const ref = await addDoc(collection(db, "patients"), {
         name: fd.get("name").trim(), age: Number(fd.get("age")) || null, address: fd.get("address").trim(),
-        weight: Number(fd.get("weight")) || null, complaint: fd.get("complaint").trim(), phone: fd.get("phone").trim(),
-        type: fd.get("type"), sessionsCount: 0, balanceDue: 0, lastVisit: null,
+        weight: Number(fd.get("weight")) || null, height: Number(fd.get("height")) || null, gender: fd.get("gender"),
+        complaint: fd.get("complaint").trim(), phone: fd.get("phone").trim(),
+        type, sessionsCount: 0, balanceDue: 0, lastVisit: null,
         createdBy: user.uid, createdByName: user.name, createdAt: serverTimestamp()
       });
       toast("اتسجل المريض ✓"); go("patient/" + ref.id);
     }catch(e){ btn.disabled = false; toast(errText(e), "err"); }
   }},
     inp("name", "الاسم", {type: "text", required: true}),
+    genderPick(null),
     h("div", {class: "grid2"}, inp("age", "السن", {type: "number", min: 0, max: 120}), inp("weight", "الوزن (كجم)", {type: "number", step: "0.1", min: 0})),
-    inp("phone", "التليفون", {type: "tel"}),
+    h("div", {class: "grid2"}, inp("height", "الطول (سم)", {type: "number", step: "0.1", min: 0}), inp("phone", "التليفون", {type: "tel"})),
     inp("address", "العنوان", {type: "text"}),
     field("الشكوى", h("textarea", {name: "complaint", rows: 2, required: true})),
-    h("div", {class: "f"}, h("span", {}, "نوع الجلسة"),
-      h("div", {class: "radios"},
-        h("label", {class: "chip"}, h("input", {type: "radio", name: "type", value: "physio", checked: true}), h("span", {}, "علاج طبيعي")),
-        h("label", {class: "chip"}, h("input", {type: "radio", name: "type", value: "nutrition"}), h("span", {}, "تغذية علاجية")))),
+    typePick("physio"),
     h("button", {type: "submit", class: "pri"}, "حفظ وتسجيل زيارة"));
   c.append(form);
 }
 
 // ---------- قايمة المرضى ----------
-export async function patientsList(c, {arg}){
-  const type = arg === "physio" || arg === "nutrition" ? arg : null;
+export async function patientsList(c, {arg, user}){
+  const type = arg === "physio" || arg === "nutrition" ? arg : null, isDoc = user.role === "doctor";
   c.append(h("h2", {}, type ? "مرضى " + typeName(type) : "كل المرضى"));
   const search = h("input", {type: "search", placeholder: "ابحث بالاسم أو التليفون..."});
   const list = h("div", {class: "list"}, h("p", {class: "muted"}, "جاري التحميل..."));
   c.append(search, list);
-  const items = type ? await listDocs("patients", where("type", "==", type)) : await listDocs("patients");
+  const items = type ? await listDocs("patients", where("type", "in", [type, "both"])) : await listDocs("patients");
   items.sort((a, b) => (b.lastVisit || "").localeCompare(a.lastVisit || "") || secs(b) - secs(a));
+  // 🗑️ في قسم معيّن: بيشيله من القسم ده بس (لو في الاتنين يفضل في التاني). في «كل المرضى»: بيمسحه من كله.
+  const trash = async p => {
+    const both = p.type === "both", full = !type || !both;
+    const msg = !type ? "تمسح «" + p.name + "» نهائياً من كل الأقسام؟\nهتتمسح كمان كل زياراته ودفعاته.\n\nمتأكد؟"
+      : both ? "تشيل «" + p.name + "» من " + typeName(type) + " بس؟\nهيفضل في " + typeName(type === "physio" ? "nutrition" : "physio") + " ومش هيتمسح من كل المرضي.\n\nمتأكد؟"
+      : "تمسح «" + p.name + "» نهائياً؟\nهو في " + typeName(type) + " بس، فهيتمسح من كل المرضى كمان مع زياراته ودفعاته.\n\nمتأكد؟";
+    if(!confirm(msg)) return;
+    try{
+      if(!type) await deletePatient(p); else await removeFromType(p, type);
+      items.splice(items.indexOf(p), 1);
+      toast(full ? "اتمسح ✓" : "اتشال من " + typeName(type) + " ✓"); draw();
+    }catch(e){ toast(errText(e), "err"); }
+  };
+  const renew = async p => {
+    try{ await updateDoc(doc(db, "patients", p.id), {finished: false, renewedAt: p.sessionsCount || 0}); p.finished = false; p.renewedAt = p.sessionsCount || 0; toast("اتجدّد ✓ رجع للمرضى"); draw(); }
+    catch(e){ toast(errText(e), "err"); }
+  };
+  const rowOf = (p, done) => h("div", {class: "row"},
+    h("a", {class: "rowlink", href: "#/patient/" + p.id},
+      h("div", {class: "grow"}, h("b", {}, p.name), h("small", {}, [genderName(p.gender), p.age ? p.age + " سنة" : "", p.phone || "", p.lastVisit ? "آخر زيارة " + p.lastVisit : "لسه ماجاش"].filter(Boolean).join(" • "))),
+      (!type || p.type === "both") && badge(typeName(p.type)),
+      badge((p.sessionsCount || 0) + "/" + nextEnd(p) + " جلسة", "ok"),
+      p.balanceDue > 0 && badge("عليه " + money(p.balanceDue), "bad")),
+    done && h("button", {class: "mini", onclick: () => renew(p)}, "🔄 تجديد"),
+    isDoc && h("button", {class: "trash", title: "مسح", "aria-label": "مسح " + p.name, onclick: () => trash(p)}, "🗑️"));
   const draw = () => {
     const q = search.value.trim().toLowerCase();
     const shown = items.filter(p => !q || (p.name || "").toLowerCase().includes(q) || (p.phone || "").includes(q));
-    list.replaceChildren(...(shown.length ? shown.map(p => h("a", {class: "row", href: "#/patient/" + p.id},
-      h("div", {class: "grow"}, h("b", {}, p.name), h("small", {}, [p.age ? p.age + " سنة" : "", p.phone || "", p.lastVisit ? "آخر زيارة " + p.lastVisit : "لسه ماجاش"].filter(Boolean).join(" • "))),
-      !type && badge(typeName(p.type)),
-      badge((p.sessionsCount || 0) + " جلسة", "ok"),
-      p.balanceDue > 0 && badge("عليه " + money(p.balanceDue), "bad"))) : [h("p", {class: "muted"}, "مفيش نتايج.")]));
+    if(type){   // صفحة قسم معيّن: قايمة واحدة
+      list.replaceChildren(...(shown.length ? shown.map(p => rowOf(p, false)) : [h("p", {class: "muted"}, "مفيش نتايج.")]));
+      return;
+    }
+    // كل المرضى: نصين — المرضى الحاليين / اللي خلصوا الجلسات لحد ما يجدّدوا
+    const act = shown.filter(p => !isFinished(p)), fin = shown.filter(isFinished);
+    list.replaceChildren(
+      h("h3", {}, "المرضى (" + act.length + ")"), ...(act.length ? act.map(p => rowOf(p, false)) : [h("p", {class: "muted"}, "مفيش نتايج.")]),
+      h("h3", {}, "خلصوا الجلسات — في انتظار التجديد (" + fin.length + ")"), ...(fin.length ? fin.map(p => rowOf(p, true)) : [h("p", {class: "muted"}, "مفيش حد خلّص جلساته.")]));
   };
   search.addEventListener("input", draw); draw();
 }
@@ -72,13 +113,17 @@ export async function patientPage(c, ctx){
   visits.sort((a, b) => (b.date || "").localeCompare(a.date || "") || secs(b) - secs(a));
   const lastW = (visits.find(v => v.weight) || {}).weight || patient.weight;
 
+  const diets = isDoc && hasType(patient, "nutrition") ? await listDocs("diets").catch(() => []) : [];
   c.append(headerCard(patient, isDoc, reload));
   const rf = patient.physio && patient.physio.redflags;
   if(isDoc && rf && rf.length) c.append(h("div", {class: "alert"}, "⚠️ علامات خطر مسجّلة: " + rf.join("، ")));
   c.append(visitCard(patient, services, meds, user, reload));
   c.append(h("h3", {}, "الزيارات (" + visits.length + ")"), visitsTable(visits, user, reload));
-  if(patient.type === "nutrition") c.append(weightLog(visits, patient));
-  if(isDoc) c.append(clinicalCard(patient, user, lastW, reload));
+  if(hasType(patient, "nutrition")) c.append(weightLog(visits, patient));
+  if(isDoc){
+    if(hasType(patient, "physio")) c.append(clinicalCard(patient, "physio", user, lastW, reload, diets));
+    if(hasType(patient, "nutrition")) c.append(clinicalCard(patient, "nutrition", user, lastW, reload, diets));
+  }
 }
 
 function headerCard(p, isDoc, reload){
@@ -87,7 +132,9 @@ function headerCard(p, isDoc, reload){
     card.replaceChildren(
       h("div", {class: "top"}, h("h2", {style: "margin:0"}, p.name), badge(typeName(p.type), "info")),
       h("div", {class: "info"},
+        p.gender ? h("span", {}, "النوع: " + genderName(p.gender)) : null,
         p.age ? h("span", {}, "السن: " + p.age) : null, p.weight ? h("span", {}, "الوزن: " + p.weight + " كجم") : null,
+        p.height ? h("span", {}, "الطول: " + p.height + " سم") : null,
         p.address ? h("span", {}, "العنوان: " + p.address) : null,
         p.phone ? h("span", {}, "📞 ", h("a", {href: "tel:" + p.phone}, p.phone), waLink(p.phone) ? h("a", {href: waLink(p.phone), target: "_blank", rel: "noopener"}, " واتساب") : null) : null),
       h("p", {}, h("b", {}, "الشكوى: "), p.complaint || "—"),
@@ -95,23 +142,35 @@ function headerCard(p, isDoc, reload){
         h("div", {}, h("b", {}, p.sessionsCount || 0), h("small", {}, "جلسة حضرها")),
         h("div", {class: p.balanceDue > 0 ? "bad" : ""}, h("b", {}, money(p.balanceDue)), h("small", {}, "متبقي عليه")),
         h("div", {}, h("b", {}, p.lastVisit || "—"), h("small", {}, "آخر زيارة"))),
-      h("button", {class: "mini", onclick: edit}, "✏️ تعديل البيانات"));
+      h("p", {class: "hint"}, "الجلسات: " + (p.sessionsCount || 0) + " — الدورة الحالية بتخلص عند جلسة " + nextEnd(p) + (isFinished(p) ? " — ✅ خلّص الجلسات (في انتظار التجديد)" : "")),
+      h("div", {class: "row2"}, h("button", {class: "mini", onclick: edit}, "✏️ تعديل البيانات"),
+        isFinished(p)
+          ? h("button", {class: "mini", onclick: () => setCycle({finished: false, renewedAt: p.sessionsCount || 0}, "اتجدّد ✓")}, "🔄 تجديد المواعيد")
+          : (isDoc ? h("button", {class: "mini", onclick: () => setCycle({finished: true}, "اتنقل لقسم خلّصوا الجلسات ✓")}, "✅ خلص جلسات") : null)));
+  };
+  const setCycle = async (data, okMsg) => {
+    try{ await updateDoc(doc(db, "patients", p.id), data); toast(okMsg); reload(); }catch(e){ toast(errText(e), "err"); }
   };
   const edit = () => {
     const i = (n, l, a) => field(l, h("input", {name: n, value: p[n] == null ? "" : p[n], ...a}));
     const form = h("form", {onsubmit: async ev => {
       ev.preventDefault(); const fd = new FormData(form);
       try{
+        const type = readType(fd);
+        if(!type){ toast("اختار علاج طبيعي أو تغذية (أو الاتنين).", "err"); return; }
         await updateDoc(doc(db, "patients", p.id), {name: fd.get("name").trim(), age: Number(fd.get("age")) || null, address: fd.get("address").trim(),
-          weight: Number(fd.get("weight")) || null, complaint: fd.get("complaint").trim(), phone: fd.get("phone").trim(), type: fd.get("type")});
+          weight: Number(fd.get("weight")) || null, height: Number(fd.get("height")) || null, gender: fd.get("gender") || null,
+          complaint: fd.get("complaint").trim(), phone: fd.get("phone").trim(), type});
         toast("اتحفظ ✓"); reload();
       }catch(e){ toast(errText(e), "err"); }
     }},
       i("name", "الاسم", {type: "text", required: true}),
+      genderPick(p.gender),
       h("div", {class: "grid2"}, i("age", "السن", {type: "number"}), i("weight", "الوزن", {type: "number", step: "0.1"})),
-      i("phone", "التليفون", {type: "tel"}), i("address", "العنوان", {type: "text"}),
+      h("div", {class: "grid2"}, i("height", "الطول (سم)", {type: "number", step: "0.1"}), i("phone", "التليفون", {type: "tel"})),
+      i("address", "العنوان", {type: "text"}),
       field("الشكوى", h("textarea", {name: "complaint", rows: 2, value: p.complaint || ""})),
-      field("النوع", h("select", {name: "type", value: p.type}, h("option", {value: "physio"}, "علاج طبيعي"), h("option", {value: "nutrition"}, "تغذية علاجية"))),
+      typePick(p.type),
       h("div", {class: "row2"}, h("button", {type: "submit", class: "pri"}, "حفظ"), h("button", {type: "button", onclick: draw}, "إلغاء")));
     card.replaceChildren(form);
   };
@@ -120,7 +179,7 @@ function headerCard(p, isDoc, reload){
 
 function visitCard(patient, services, meds, user, reload){
   const isDoc = user.role === "doctor";
-  let list = services.filter(s => s.type === "both" || s.type === patient.type);
+  let list = services.filter(s => s.type === "both" || hasType(patient, s.type));
   if(!list.length) list = services;
   list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
   const stock = meds.filter(m => m.qty > 0).sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
@@ -223,19 +282,53 @@ function weightLog(visits, patient){
     h("div", {class: "chips"}, ws.map(v => h("span", {class: "chip"}, v.date + ": " + v.weight))));
 }
 
-function clinicalCard(patient, user, lastW, reload){
-  const nutri = patient.type === "nutrition", key = nutri ? "nutrition" : "physio";
-  const f = buildForm(nutri ? NUTRITION : PHYSIO, patient[key]);
+function clinicalCard(patient, key, user, lastW, reload, diets){
+  const nutri = key === "nutrition";
+  const saved = patient[key] || {};
+  const f = buildForm(nutri ? NUTRITION : PHYSIO, nutri ? {...saved, height: saved.height != null ? saved.height : patient.height} : saved, {diets});
   const msg = h("div", {class: "hint"});
   if(nutri){
-    const upd = () => { const b = bmi(Number(lastW), Number(f.refs.height.value)); msg.textContent = b ? "BMI = " + b + " (" + bmiLabel(b) + ") — على وزن " + lastW + " كجم" : ""; };
-    f.refs.height.addEventListener("input", upd); upd();
+    // BMI + معادلة السعرات (BMR) من: النوع + السن + الوزن + الطول
+    const box = h("div", {class: "kcalbox"});
+    const upd = () => {
+      const height = Number(f.refs.height.value), b = bmi(Number(lastW), height);
+      msg.textContent = b ? "BMI = " + b + " (" + bmiLabel(b) + ") — على وزن " + lastW + " كجم" : "";
+      const inp = {gender: patient.gender, age: patient.age, weight: lastW, height};
+      const v = bmr(inp);
+      if(v == null){
+        const miss = [!patient.gender && "النوع", !(patient.age > 0) && "السن", !(Number(lastW) > 0) && "الوزن", !(height > 0) && "الطول"].filter(Boolean);
+        box.replaceChildren(h("small", {}, "🔥 حساب السعرات: ناقص " + miss.join("، ") + (miss.some(x => x !== "الطول") ? " (من «تعديل البيانات» فوق)" : "")));
+        return;
+      }
+      const fac = ACTIVITY[f.refs.activity.value], tdee = fac ? Math.round(v * fac) : null;
+      const use = n => h("button", {type: "button", class: "mini", onclick: () => { f.refs.kcal.value = n; toast("اتحطت في السعرات المستهدفة (لسه ماتحفظتش)"); }}, "استخدمها");
+      box.replaceChildren(
+        h("div", {class: "kline"}, h("span", {}, "🔥 معدل الحرق الأساسي (BMR): "), h("b", {}, v + " سعر"), use(v)),
+        tdee ? h("div", {class: "kline"}, h("span", {}, "مع النشاط (" + f.refs.activity.value + "): "), h("b", {}, tdee + " سعر"), use(tdee)) : null,
+        h("small", {}, "محسوبة من: " + genderName(patient.gender) + " • " + patient.age + " سنة • " + lastW + " كجم • " + height + " سم"));
+    };
+    f.refs.kcal.closest("label").after(box);
+    f.refs.height.addEventListener("input", upd); f.refs.activity.addEventListener("change", upd); upd();
+
+    // النظام الغذائي: طباعة (من غير تصميم) / واتساب (بالتصميم)
+    const sel = f.refs.dietId, cur = () => diets.find(d => d.id === sel.value);
+    const run = fn => async ev => {
+      const d = cur(); if(!d){ toast("اختار النظام الأول.", "err"); return; }
+      const b = ev.currentTarget; b.disabled = true;
+      try{ await fn({patient, diet: d, kcal: f.refs.kcal.value}); }catch(e){ toast(errText(e), "err"); }
+      b.disabled = false;
+    };
+    sel.closest("label").after(h("div", {class: "row2 dietbar"},
+      h("button", {type: "button", onclick: run(printDiet)}, "🖨️ طباعة (بدون تصميم)"),
+      h("button", {type: "button", onclick: run(whatsappDiet)}, "📲 واتساب (بالتصميم)")));
+    sel.addEventListener("change", () => { const d = cur(); if(d) loadDesign(d).catch(() => {}); });   // تحميل مسبق عشان الإرسال يبقى سريع
+    if(cur()) loadDesign(cur()).catch(() => {});
   }
   const btn = h("button", {class: "pri", onclick: async () => {
     btn.disabled = true;
     try{
       const data = f.collect();
-      await updateDoc(doc(db, "patients", patient.id), {[key]: data, clinicalUpdatedAt: serverTimestamp(), clinicalUpdatedBy: user.name});
+      await updateDoc(doc(db, "patients", patient.id), {[key]: data, ...(nutri && data.height ? {height: data.height} : {}), clinicalUpdatedAt: serverTimestamp(), clinicalUpdatedBy: user.name});
       toast("اتحفظ ملف المريض ✓");
       if(!nutri && data.redflags && data.redflags.length) toast("⚠️ فيه علامات خطر مسجّلة. راجع الحالة.", "warn");
       reload();

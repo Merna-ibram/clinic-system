@@ -26,3 +26,23 @@ export function bmiLabel(b){
   if(b == null) return "";
   return b < 18.5 ? "نحافة" : b < 25 ? "وزن طبيعي" : b < 30 ? "وزن زائد" : "سمنة";
 }
+
+// معدل الحرق الأساسي BMR (معادلة Mifflin-St Jeor)
+//   رجل:  10×الوزن(كجم) + 6.25×الطول(سم) − 5×السن + 5
+//   سيدة: 10×الوزن(كجم) + 6.25×الطول(سم) − 5×السن − 161
+export function bmr({gender, weight, height, age}){
+  const w = Number(weight), h = Number(height), a = Number(age);
+  if(!(w > 0 && h > 0 && a > 0) || (gender !== "male" && gender !== "female")) return null;
+  return Math.round(10 * w + 6.25 * h - 5 * a + (gender === "male" ? 5 : -161));
+}
+// معامل النشاط (نفس اختيارات «النشاط البدني» في ملف التغذية)
+export const ACTIVITY = {"قليل جداً": 1.2, "خفيف": 1.375, "متوسط": 1.55, "عالي": 1.725};
+
+// دورة الجلسات: الجلسات بتخلص عند مضاعفات 6 (6، 12، 18...) والمريض بينتقل لقسم «خلصوا الجلسات» لحد ما يجدّد.
+// بعد التجديد العدّ بيكمّل (7، 8...). كمان الدكتور يقدر يدوس «خلص جلسات» في أي وقت.
+export const SESSIONS_PER_CYCLE = 6;
+export const cycleSessions = p => { const n = Number(p.sessionsCount) || 0; return n > 0 && n % SESSIONS_PER_CYCLE === 0 ? SESSIONS_PER_CYCLE : n % SESSIONS_PER_CYCLE; };
+export const isFinished = p => {
+  const n = Number(p.sessionsCount) || 0;
+  return p.finished === true || (n > 0 && n % SESSIONS_PER_CYCLE === 0 && Number(p.renewedAt) !== n);
+};

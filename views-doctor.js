@@ -4,6 +4,8 @@ import { db, auth, doc, collection, addDoc, setDoc, updateDoc, deleteDoc, server
   firebaseConfig, initializeApp, getAuth, createUserWithEmailAndPassword, signOut, sendPasswordResetEmail } from "./firebase.js";
 import { listDocs, where, exportAll, LOW_STOCK } from "./data.js";
 import { summarize } from "./calc.js";
+import { backupPdf } from "./backup.js";
+import { prepareDesign, saveDiet, deleteDiet, loadDesign } from "./diets.js";
 
 const num = v => Number(v) || 0;
 const stat = (label, value, cls) => h("div", {class: cls || ""}, h("b", {}, value), h("small", {}, label));
@@ -22,12 +24,22 @@ export async function home(c, {user}){
     debtors.length ? h("div", {class: "list"}, debtors.sort((a, b) => b.balanceDue - a.balanceDue).map(p => h("a", {class: "row", href: "#/patient/" + p.id},
       h("div", {class: "grow"}, h("b", {}, p.name), h("small", {}, typeName(p.type))), badge(money(p.balanceDue), "bad")))) : h("p", {class: "muted"}, "مفيش مديونيات 👍"),
     h("h3", {}, "نسخة احتياطية"),
-    h("p", {class: "muted"}, "حمّل نسخة من كل البيانات (JSON) واحتفظ بيها في مكان آمن."),
-    h("button", {onclick: async ev => {
-      ev.target.disabled = true;
-      try{ download("clinic-backup-" + d + ".json", await exportAll()); }catch(e){ toast(errText(e), "err"); }
-      ev.target.disabled = false;
-    }}, "⬇️ تحميل نسخة احتياطية"));
+    h("p", {class: "muted"}, "حمّل نسخة من كل البيانات (PDF) واحتفظ بيها في مكان آمن."),
+    h("div", {class: "row2"},
+      h("button", {class: "pri", onclick: async ev => {
+        const b = ev.currentTarget, t = b.textContent; b.disabled = true;
+        try{
+          b.textContent = "جاري التجهيز...";
+          await backupPdf(d, (i, n) => { b.textContent = "جاري التجهيز... صفحة " + i + " من " + n; });
+          toast("اتحمّلت النسخة الاحتياطية ✓");
+        }catch(e){ toast(errText(e), "err"); }
+        b.textContent = t; b.disabled = false;
+      }}, "⬇️ تحميل نسخة احتياطية (PDF)"),
+      h("button", {class: "mini", title: "ملف قابل للاسترجاع برمجياً", onclick: async ev => {
+        const b = ev.currentTarget; b.disabled = true;
+        try{ download("clinic-backup-" + d + ".json", await exportAll()); }catch(e){ toast(errText(e), "err"); }
+        b.disabled = false;
+      }}, "JSON (اختياري)")));
 }
 
 // ---------- الأدوية ----------
@@ -165,6 +177,59 @@ export async function staffPage(c, {user}){
       u.id === user.uid ? null : h("div", {class: "row2"},
         h("button", {onclick: async () => { try{ await updateDoc(doc(db, "users", u.id), {active: u.active === false}); draw(); }catch(e){ toast(errText(e), "err"); } }}, u.active === false ? "تشغيل" : "إيقاف"),
         u.email ? h("button", {onclick: async () => { try{ await sendPasswordResetEmail(auth, u.email); toast("اتبعت رابط تغيير الباسورد ✓"); }catch(e){ toast(errText(e), "err"); } }}, "رابط تغيير الباسورد") : null))));
+  }
+  draw();
+}
+
+// ---------- الأنظمة الغذائية ----------
+export async function dietsPage(c){
+  c.append(h("h2", {}, "الأنظمة الغذائية"),
+    h("p", {class: "muted"}, "ارفع أنظمتك هنا وبعدين اختار النظام المناسب لكل مريض من ملف التغذية. «النص» هو اللي بيتطبع (من غير تصميم)، و«ملف التصميم» (صورة أو PDF) هو اللي بيتبعت بالواتساب."));
+  const box = h("div", {});
+  const nm = h("input", {type: "text", placeholder: "اسم النظام (مثلاً: كيتو 1500 سعر)", required: true});
+  const txt = h("textarea", {rows: 6, placeholder: "نص النظام للطباعة: الوجبات والكميات والتعليمات..."});
+  const file = h("input", {type: "file", accept: "image/*,application/pdf"});
+  const msg = h("p", {class: "hint"});
+  const form = h("form", {class: "card", onsubmit: async ev => {
+    ev.preventDefault(); const btn = form.querySelector("button[type=submit]"); btn.disabled = true; msg.className = "hint"; msg.textContent = "جاري الرفع...";
+    try{
+      const design = file.files[0] ? await prepareDesign(file.files[0]) : null;
+      if(!design && !txt.value.trim()) throw new Error("اكتب نص النظام أو ارفع ملف تصميم.");
+      await saveDiet({name: nm.value.trim(), content: txt.value.trim(), design});
+      toast("اتضاف النظام ✓"); msg.textContent = ""; form.reset(); draw();
+    }catch(e){ msg.className = "hint err"; msg.textContent = errText(e); }
+    btn.disabled = false;
+  }}, h("h3", {style: "margin-top:0"}, "إضافة نظام غذائي"), nm, field("نص النظام (للطباعة)", txt),
+    field("ملف التصميم (للواتساب) — صورة أو PDF، اختياري", file), h("button", {class: "pri", type: "submit"}, "⬆️ رفع النظام"), msg);
+  c.append(form, box);
+  async function draw(){
+    const list = await listDocs("diets"); list.sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
+    box.replaceChildren(...list.map(d => {
+      const n = h("input", {type: "text", value: d.name}), t = h("textarea", {rows: 5, value: d.content || ""});
+      const nf = h("input", {type: "file", accept: "image/*,application/pdf"});
+      const rm = h("input", {type: "checkbox"});
+      const kb = Math.max(1, Math.round((d.designSize || 0) / 1024));
+      return h("div", {class: "card dietcard"}, field("الاسم", n), field("النص (للطباعة)", t),
+        d.hasDesign ? h("div", {class: "row2"}, h("span", {class: "grow"}, "🎨 التصميم: " + (d.designName || "ملف") + " (" + kb + " ك.ب)"),
+          h("button", {type: "button", class: "mini", onclick: async () => {
+            try{ const u = URL.createObjectURL(await loadDesign(d)); window.open(u, "_blank") || toast("المتصفح منع فتح النافذة", "err"); }catch(e){ toast(errText(e), "err"); }
+          }}, "عرض"),
+          h("label", {class: "chip"}, rm, h("span", {}, "شيل التصميم"))) : h("p", {class: "hint"}, "مفيش ملف تصميم (الواتساب هيبعت النص بس)."),
+        field(d.hasDesign ? "استبدال التصميم" : "إضافة تصميم", nf),
+        h("div", {class: "row2"},
+          h("button", {class: "pri", onclick: async ev => {
+            const b = ev.currentTarget; b.disabled = true;
+            try{
+              const design = nf.files[0] ? await prepareDesign(nf.files[0]) : null;
+              await saveDiet({id: d.id, name: n.value.trim(), content: t.value.trim(), design, removeDesign: !design && rm.checked});
+              toast("اتحفظ ✓"); draw();
+            }catch(e){ toast(errText(e), "err"); b.disabled = false; }
+          }}, "حفظ"),
+          h("button", {class: "danger", onclick: async () => {
+            if(!confirm("تمسح النظام «" + d.name + "»؟ المرضى اللي مختارينه هيفضل اسمه عندهم لكن مش هيتطبع.")) return;
+            try{ await deleteDiet(d); draw(); }catch(e){ toast(errText(e), "err"); }
+          }}, "حذف")));
+    }), list.length ? null : h("p", {class: "muted"}, "لسه مفيش أنظمة. ارفع أول نظام فوق."));
   }
   draw();
 }

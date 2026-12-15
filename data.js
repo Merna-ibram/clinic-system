@@ -1,5 +1,5 @@
 import { db, doc, collection, getDoc, getDocs, updateDoc, deleteDoc, query, writeBatch, runTransaction,
-  increment, serverTimestamp, where } from "./firebase.js";
+  increment, serverTimestamp, where, deleteField } from "./firebase.js";
 
 export const LOW_STOCK = 2;   // تحذير لما الباقي يبقى 2 أو أقل
 
@@ -90,10 +90,10 @@ export async function collectPayment(visit, amount, date, user){
 }
 
 // حذف زيارة (للدكتور بس): بيرجّع الأدوية للمخزن وبيصحّح عدّادات المريض ويمسح دفعاتها
-export async function deleteVisit(visit){
+export async function deleteVisit(visit, restoreStock = true){
   const pays = await listDocs("payments", where("visitId", "==", visit.id));
   await runTransaction(db, async tx => {
-    const refs = (visit.meds || []).map(m => doc(db, "meds", m.id));
+    const refs = restoreStock ? (visit.meds || []).map(m => doc(db, "meds", m.id)) : [];
     const snaps = [];
     for(const r of refs) snaps.push(await tx.get(r));
     snaps.forEach((s, i) => { if(s.exists()) tx.update(refs[i], {qty: (s.data().qty || 0) + visit.meds[i].qty}); });
@@ -106,9 +106,27 @@ export async function deleteVisit(visit){
   });
 }
 
+// مسح مريض بالكامل (للدكتور): زياراته (من غير ما ترجّع الأدوية للمخزن) + دفعاته + ملفه
+export async function deletePatient(p){
+  const vs = await listDocs("visits", where("patientId", "==", p.id));
+  for(const v of vs) await deleteVisit(v, false);   // الأدوية اللي اتصرفت فعلاً ماترجعش للمخزن
+  const ps = await listDocs("payments", where("patientId", "==", p.id));
+  for(let i = 0; i < ps.length; i += 400){
+    const b = writeBatch(db);
+    ps.slice(i, i + 400).forEach(x => b.delete(doc(db, "payments", x.id)));
+    await b.commit();
+  }
+  await deleteDoc(doc(db, "patients", p.id));
+}
+// شيل المريض من قسم واحد بس. لو كان في القسم ده بس = يتمسح كله. لو في الاتنين = يفضل في التاني.
+export async function removeFromType(p, t){
+  if(p.type !== "both") return deletePatient(p);
+  await updateDoc(doc(db, "patients", p.id), {type: t === "physio" ? "nutrition" : "physio", [t]: deleteField()});
+}
+
 export async function exportAll(){
   const out = {exportedAt: new Date().toISOString()};
-  for(const n of ["patients", "visits", "payments", "meds", "services", "users"]) out[n] = await listDocs(n);
+  for(const n of ["patients", "visits", "payments", "meds", "services", "users", "diets"]) out[n] = await listDocs(n);
   return JSON.stringify(out, null, 1);
 }
 export { where, updateDoc, deleteDoc };
