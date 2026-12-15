@@ -46,3 +46,9 @@ export const isFinished = p => {
   const n = Number(p.sessionsCount) || 0;
   return p.finished === true || (n > 0 && n % SESSIONS_PER_CYCLE === 0 && Number(p.renewedAt) !== n);
 };
+// رقم الجلسة اللي الدورة الحالية بتخلص عندها (6، 12، 18...). مثلاً مريض عنده 7 جلسات: 12.
+export const nextEnd = p => {
+  const n = Number(p.sessionsCount) || 0;
+  if(n > 0 && n % SESSIONS_PER_CYCLE === 0) return Number(p.renewedAt) === n ? n + SESSIONS_PER_CYCLE : n;
+  return Math.ceil(n / SESSIONS_PER_CYCLE) * SESSIONS_PER_CYCLE || SESSIONS_PER_CYCLE;
+};
