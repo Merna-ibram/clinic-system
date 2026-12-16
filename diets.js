@@ -123,24 +123,33 @@ export async function printDiet({patient, diet, kcal, weight}){
     ".m{display:flex;flex-wrap:wrap;gap:4px 24px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px}.c{white-space:pre-wrap;font-size:16px}");
 }
 
-// واتساب: يفتح محادثة رقم المريض المسجل مباشرة، ويجهز الرسالة.
-// لو فيه ملف نظام غذائي، يتم تنزيله أولاً لإرفاقه داخل المحادثة بعد فتحها.
+// واتساب: بيبعت «أهلاً + اسم المريض» + ملف النظام PDF.
+// واتساب مابيسمحش لأي موقع يرفق ملف لوحده، فالإرسال بيتم كده:
+// - موبايل: قايمة المشاركة بالملف والرسالة مع بعض (تختار واتساب ← محادثة المريض ← إرسال).
+// - كمبيوتر: بيفتح محادثة رقم المريض مباشرة بالرسالة، وبينزّل الـ PDF عشان تسحبه أو ترفقه.
 export async function whatsappDiet({patient, diet, kcal, weight}){
+  const text = "أهلاً " + patient.name;
   const link = waLink(patient.phone);
-  if(!link){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
-  const intro = "أهلاً " + patient.name + " 👋\nده النظام الغذائي الخاص بيك: " + diet.name + (kcal ? "\nالسعرات المستهدفة: " + kcal : "");
-  const open = text => window.open(link + "?text=" + encodeURIComponent(text), "_blank", "noopener");
+  const open = () => window.open((link || "https://wa.me/") + "?text=" + encodeURIComponent(text), "_blank", "noopener");
   const slot = hasFile(diet, "wa") ? "wa" : hasFile(diet, "print") ? "print" : null;
-  if(!slot){ open(intro + (diet.content ? "\n\n" + diet.content : "")); return; }
+  if(!slot){
+    if(!link){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
+    window.open(link + "?text=" + encodeURIComponent(text + (diet.content ? "\n\n" + diet.content : "")), "_blank", "noopener"); return;
+  }
   let blob = await loadDesign(diet, slot); const m = diet.files[slot];
   let name = m.name;
   if(isPptx(m.type, m.name)){
     const stamped = await stampPptx(blob, info({patient, kcal, weight}));
     blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
-    name = (diet.name || "النظام الغذائي") + ".pdf";
+    name = String((diet.name || "النظام الغذائي") + " - " + patient.name).replace(/[\\/:*?"<>|#&']/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
   }
   const file = new File([blob], name, {type: blob.type || m.type});
+  if(navigator.canShare && navigator.canShare({files: [file]})){
+    try{ await navigator.share({files: [file], text}); return; }
+    catch(e){ if(e && e.name === "AbortError") return; }
+  }
+  if(!link){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
   download(file.name, file, file.type);
-  toast("اتحمّل ملف النظام. هتتفتح محادثة المريض مباشرة؛ أرفقي الملف واضغطي إرسال.", "warn");
-  setTimeout(() => open(intro), 700);
+  toast("اتحمّل الـ PDF وهتفتح محادثة المريض؛ أرفقيه واضغطي إرسال.", "warn");
+  setTimeout(open, 700);
 }

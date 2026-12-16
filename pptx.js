@@ -87,12 +87,17 @@ export async function pptxToPdf(blob, ratio, filename = "diet.pdf"){
   try{
     const slides = Array.from(host.querySelectorAll(".pptx-preview-slide-wrapper"));
     if(!slides.length) throw new Error("مقدرتش أحوّل ملف PowerPoint. تأكدي إن الملف سليم.");
-    const landscape = ratio <= 1;
-    const pdf = new window.jspdf.jsPDF({orientation: landscape ? "landscape" : "portrait", unit: "mm", format: "a4", compress: true});
+    await new Promise(resolve => setTimeout(resolve, 400));      // عشان الصور تخلّص تحميل
+    // مقاس الصفحة = مقاس السلايد (من غير تمطيط)
+    const landscape = ratio <= 1, pw = landscape ? 297 : 210, ph = Math.round(pw * ratio * 100) / 100;
+    const pdf = new window.jspdf.jsPDF({orientation: landscape ? "landscape" : "portrait", unit: "mm", format: [pw, ph], compress: true});
     for(let i = 0; i < slides.length; i++){
+      // pptx-preview بيحط letter-spacing سالب، وده بيفكّك حروف العربي (html2canvas بيرسم كل حرف لوحده)
+      slides[i].querySelectorAll("*").forEach(e => { e.style.letterSpacing = "normal"; });
+      slides[i].style.margin = "0"; slides[i].style.boxShadow = "none";
       const canvas = await window.html2canvas(slides[i], {scale: 2, backgroundColor: "#ffffff", useCORS: true, logging: false});
-      if(i) pdf.addPage("a4", landscape ? "landscape" : "portrait");
-      pdf.addImage(canvas.toDataURL("image/jpeg", .92), "JPEG", 0, 0, landscape ? 297 : 210, landscape ? 210 : 297, undefined, "FAST");
+      if(i) pdf.addPage([pw, ph], landscape ? "landscape" : "portrait");
+      pdf.addImage(canvas.toDataURL("image/jpeg", .92), "JPEG", 0, 0, pw, ph, undefined, "FAST");
       await new Promise(resolve => setTimeout(resolve, 0));
     }
     return pdf.output("blob");
