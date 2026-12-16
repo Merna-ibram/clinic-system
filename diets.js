@@ -123,45 +123,32 @@ export async function printDiet({patient, diet, kcal, weight}){
     ".m{display:flex;flex-wrap:wrap;gap:4px 24px;border-bottom:2px solid #000;padding-bottom:8px;margin-bottom:14px}.c{white-space:pre-wrap;font-size:16px}");
 }
 
-const toB64 = blobToB64;
-const token = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), b => (b % 36).toString(36)).join("");
-
-// بيرفع الملف كلينك سري (share.html#token) وبيرجّع اللينك
-async function shareLink(blob, name){
-  const b64 = await toB64(blob), t = token(), writes = [];
-  for(let i = 0, n = 0; i < b64.length; i += CHUNK, n++){
-    const data = b64.slice(i, i + CHUNK), id = t + "_" + n;
-    writes.push(b => b.set(doc(db, "shareChunks", id), {data}));
-  }
-  for(let i = 0; i < writes.length; i += 5){ const b = writeBatch(db); writes.slice(i, i + 5).forEach(w => w(b)); await b.commit(); }
-  const b = writeBatch(db);
-  b.set(doc(db, "shares", t), {name, type: blob.type || "application/pdf", chunks: writes.length, createdAt: serverTimestamp()});
-  await b.commit();
-  return location.origin + location.pathname.replace(/[^/]*$/, "") + "share.html#" + t;
-}
-
-// واتساب: بيفتح محادثة رقم المريض (واتساب أو بيزنس) برسالة «أهلاً + اسم المريض + لينك النظام PDF» جاهزة للإرسال.
-// الـ PDF (بعد وضع الاسم والوزن والتاريخ) بيتخزّن بلينك سري والمريض يفتحه من الرسالة. مفيش تنزيل.
+// واتساب: بيبعت «أهلاً + اسم المريض» + ملف الـ PDF (بعد وضع الاسم والوزن والتاريخ).
+// - موبايل (وأي جهاز بيدعم المشاركة): قايمة المشاركة بالملف والرسالة مع بعض، وانتِ بتختاري واتساب/بيزنس ثم المريض.
+// - كمبيوتر: بينزّل الـ PDF ويفتح محادثة رقم المريض بالرسالة، وانتِ بترفقي الملف (واتساب مابيسمحش بإرفاق تلقائي).
 export async function whatsappDiet({patient, diet, kcal, weight}){
+  const text = "أهلاً " + patient.name;
   const phone = waLink(patient.phone);
-  if(!phone){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
-  const go = text => phone + "?text=" + encodeURIComponent(text);
-  const hello = "أهلاً " + patient.name;
+  const openChat = () => window.open((phone || "https://wa.me/") + "?text=" + encodeURIComponent(text), "_blank", "noopener");
   const slot = hasFile(diet, "wa") ? "wa" : hasFile(diet, "print") ? "print" : null;
-  if(!slot){ window.open(go(hello + (diet.content ? "\n\n" + diet.content : "")), "_blank", "noopener"); return; }
-  // نفتح النافذة فوراً (قبل التجهيز) عشان المتصفح مايمنعهاش
-  const w = window.open("", "_blank");
-  toast("جاري تجهيز الملف...", "warn");
-  try{
-    let blob = await loadDesign(diet, slot); const m = diet.files[slot];
-    let name = m.name;
-    if(isPptx(m.type, m.name)){
-      const stamped = await stampPptx(blob, info({patient, kcal, weight}));
-      blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
-      name = String((diet.name || "النظام الغذائي") + " - " + patient.name).replace(/[\\/:*?"<>|#&']/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
-    }
-    const link = await shareLink(blob, name);
-    const url = go(hello + "\nده النظام الغذائي الخاص بيك:\n" + link);
-    if(w) w.location.href = url; else window.open(url, "_blank", "noopener");
-  }catch(e){ if(w) w.close(); throw e; }
+  if(!slot){
+    if(!phone){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
+    window.open(phone + "?text=" + encodeURIComponent(text + (diet.content ? "\n\n" + diet.content : "")), "_blank", "noopener"); return;
+  }
+  let blob = await loadDesign(diet, slot); const m = diet.files[slot];
+  let name = m.name;
+  if(isPptx(m.type, m.name)){
+    const stamped = await stampPptx(blob, info({patient, kcal, weight}));
+    blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
+    name = String((diet.name || "النظام الغذائي") + " - " + patient.name).replace(/[\\/:*?"<>|#&']/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
+  }
+  const file = new File([blob], name, {type: blob.type || m.type});
+  if(navigator.canShare && navigator.canShare({files: [file]})){
+    try{ await navigator.share({files: [file], text}); return; }
+    catch(e){ if(e && e.name === "AbortError") return; }
+  }
+  if(!phone){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
+  download(file.name, file, file.type);
+  toast("اتحمّل الـ PDF وهتفتح محادثة المريض؛ أرفقيه واضغطي إرسال.", "warn");
+  setTimeout(openChat, 700);
 }
