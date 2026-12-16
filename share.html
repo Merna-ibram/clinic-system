@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>النظام الغذائي</title>
+<style>
+body{margin:0;font-family:Tahoma,"Segoe UI",Arial,sans-serif;background:#f1f5f4;color:#1f2937;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:16px;box-sizing:border-box}
+.box{background:#fff;border-radius:16px;padding:24px;max-width:420px;width:100%;text-align:center;box-shadow:0 4px 18px rgba(0,0,0,.08)}
+h1{font-size:20px;margin:0 0 6px}p{color:#6b7280;margin:8px 0}
+a.btn{display:block;margin:12px 0 0;padding:14px;border-radius:12px;background:#0d9488;color:#fff;text-decoration:none;font-size:17px;font-weight:700}
+a.alt{background:#fff;color:#0d9488;border:2px solid #0d9488}
+img{max-width:100%;border-radius:8px;margin-top:10px}.err{color:#b91c1c}
+</style>
+</head>
+<body>
+<div class="box" id="box"><h1>🥗 النظام الغذائي</h1><p>جاري التحميل...</p></div>
+<script type="module">
+import { db, doc, getDoc } from "./firebase.js";
+const box = document.getElementById("box");
+const token = (location.hash || "").slice(1) || new URLSearchParams(location.search).get("t") || "";
+const fail = m => { box.innerHTML = '<h1>🥗 النظام الغذائي</h1><p class="err"></p>'; box.querySelector(".err").textContent = m; };
+try{
+  if(!/^[a-z0-9]{16,64}$/i.test(token)) throw new Error("اللينك غير صحيح.");
+  const meta = await getDoc(doc(db, "shares", token));
+  if(!meta.exists()) throw new Error("اللينك ده مش موجود أو اتمسح.");
+  const m = meta.data(), parts = [];
+  for(let i = 0; i < m.chunks; i++){
+    const c = await getDoc(doc(db, "shareChunks", token + "_" + i));
+    if(!c.exists()) throw new Error("الملف ناقص، اطلب لينك جديد.");
+    parts.push(c.data().data);
+  }
+  const blob = await (await fetch("data:" + m.type + ";base64," + parts.join(""))).blob();
+  const url = URL.createObjectURL(blob);
+  box.innerHTML = '<h1>🥗 النظام الغذائي</h1><p></p>';
+  box.querySelector("p").textContent = m.name || "";
+  const open = document.createElement("a"); open.className = "btn"; open.href = url; open.target = "_blank"; open.textContent = "📄 فتح الملف";
+  const dl = document.createElement("a"); dl.className = "btn alt"; dl.href = url; dl.download = m.name || "diet"; dl.textContent = "⬇️ تحميل";
+  box.append(open, dl);
+  if(m.type.startsWith("image/")){ const im = document.createElement("img"); im.src = url; box.append(im); }
+}catch(e){ fail(e.message || "حصلت مشكلة."); }
+</script>
+</body>
+</html>

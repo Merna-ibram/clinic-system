@@ -56,6 +56,17 @@ service cloud.firestore {
       allow read, write: if isDoctor();
     }
 
+    // لينكات النظام الغذائي اللي بتتبعت للمريض بالواتساب (PDF مقسّم قطع).
+    // القراءة بالـ ID السري بس (get) من غير تسجيل دخول، ومفيش list فمحدش يقدر يتصفّحها. الإنشاء والمسح للدكتور.
+    match /shares/{id} {
+      allow get: if true;
+      allow create, delete: if isDoctor();
+    }
+    match /shareChunks/{id} {
+      allow get: if true;
+      allow create, delete: if isDoctor();
+    }
+
     // الجلسات والأسعار: الدكتور بس يعدّل
     match /services/{id} {
       allow read: if isStaff();
