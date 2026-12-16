@@ -5,6 +5,7 @@ import { db, doc, collection, writeBatch, serverTimestamp } from "./firebase.js"
 import { listDocs, where } from "./data.js";
 import { toast, waLink, download } from "./ui.js";
 import { isPptx, stampPptx, pptxToPdf } from "./pptx.js";
+import { makePdf } from "./pdf.js";
 
 const CHUNK = 700000;                      // حروف base64 في كل قطعة (حد المستند 1MB)
 export const MAX_FILE = 10 * 1024 * 1024;
@@ -68,19 +69,22 @@ export async function deleteDiet(d){
 
 // ملف الطباعة/الواتساب كـ Blob (بيتخزّن مؤقتاً عشان الإرسال يبقى سريع)
 export function loadDesign(d, slot = "wa"){
-  const m = d && d.files && d.files[slot];
+  const m = fileMeta(d, slot);
   if(!m) return Promise.resolve(null);
   const key = d.id + ":" + slot, hit = cache.get(key);
   if(hit && hit.ver === m.ver) return hit.p;
   const p = (async () => {
-    const parts = (await listDocs("dietDesigns", where("dietId", "==", d.id))).filter(x => x.slot === slot).sort((a, b) => a.idx - b.idx);
+    const parts = (await listDocs("dietDesigns", where("dietId", "==", d.id))).filter(x => x.slot === slot || (!x.slot && legacy(d, slot))).sort((a, b) => a.idx - b.idx);
     if(!parts.length) throw new Error("الملف مش موجود.");
     return (await fetch("data:" + (m.type || "application/octet-stream") + ";base64," + parts.map(x => x.data).join(""))).blob();
   })();
   cache.set(key, {ver: m.ver, p}); p.catch(() => cache.delete(key));
   return p;
 }
-export const hasFile = (d, slot) => !!(d && d.files && d.files[slot]);
+// نظام قديم (من النسخة اللي كان فيها ملف تصميم واحد) بيتعامل معاه كملف «واتساب»
+const legacy = (d, slot) => d && !d.files && d.hasDesign && slot === "wa" ? {name: d.designName || "diet", type: d.designType, size: d.designSize, ver: d.designVer} : null;
+const fileMeta = (d, slot) => (d && d.files && d.files[slot]) || legacy(d, slot);
+export const hasFile = (d, slot) => !!fileMeta(d, slot);
 
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const info = ({patient, kcal, weight}) => ({name: patient.name, weight, kcal});
@@ -100,7 +104,7 @@ function printHtml(title, body, css){
 export async function printDiet({patient, diet, kcal, weight}){
   const slot = hasFile(diet, "print") ? "print" : (diet.content && diet.content.trim()) ? null : hasFile(diet, "wa") ? "wa" : null;
   if(slot){
-    const blob = await loadDesign(diet, slot), m = diet.files[slot];
+    const blob = await loadDesign(diet, slot), m = fileMeta(diet, slot);
     if(isPptx(m.type, m.name)){
       const {blob: stamped, ratio} = await stampPptx(blob, info({patient, kcal, weight}));
       const pdf = await pptxToPdf(stamped, ratio, diet.name + ".pdf");
@@ -131,18 +135,26 @@ export async function whatsappDiet({patient, diet, kcal, weight}){
   const phone = waLink(patient.phone);
   const openChat = () => window.open((phone || "https://wa.me/") + "?text=" + encodeURIComponent(text), "_blank", "noopener");
   const slot = hasFile(diet, "wa") ? "wa" : hasFile(diet, "print") ? "print" : null;
+  const nameOf = () => String((diet.name || "النظام الغذائي") + " - " + patient.name).replace(/[\\/:*?"<>|#&']/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
+  let blob, name;
   if(!slot){
-    if(!phone){ toast("رقم موبايل المريض غير مسجل. أضيفي الرقم في بياناته أولاً.", "err"); return; }
-    window.open(phone + "?text=" + encodeURIComponent(text + (diet.content ? "\n\n" + diet.content : "")), "_blank", "noopener"); return;
+    // نظام نص بس: بنعمل منه PDF فيه الاسم والوزن والتاريخ
+    if(!(diet.content && diet.content.trim())){ toast("النظام ده مفيهوش ملف ولا نص.", "err"); return; }
+    const d = new Date(), date = [d.getDate(), d.getMonth() + 1, d.getFullYear()].map((n, i) => i < 2 ? String(n).padStart(2, "0") : n).join("/");
+    blob = await makePdf("", diet.name, [
+      {p: "الاسم: " + patient.name + (weight ? "     |     الوزن: " + weight + " كجم" : "") + (kcal ? "     |     السعرات: " + kcal : "") + "     |     التاريخ: " + date},
+      {p: diet.content}], null, {blob: true});
+    name = nameOf();
+  } else {
+    blob = await loadDesign(diet, slot); const m = fileMeta(diet, slot);
+    name = m.name;
+    if(isPptx(m.type, m.name)){
+      const stamped = await stampPptx(blob, info({patient, kcal, weight}));
+      blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
+      name = nameOf();
+    }
   }
-  let blob = await loadDesign(diet, slot); const m = diet.files[slot];
-  let name = m.name;
-  if(isPptx(m.type, m.name)){
-    const stamped = await stampPptx(blob, info({patient, kcal, weight}));
-    blob = await pptxToPdf(stamped.blob, stamped.ratio, diet.name + ".pdf");
-    name = String((diet.name || "النظام الغذائي") + " - " + patient.name).replace(/[\\/:*?"<>|#&']/g, " ").replace(/\s+/g, " ").trim() + ".pdf";
-  }
-  const file = new File([blob], name, {type: blob.type || m.type});
+  const file = new File([blob], name, {type: blob.type || "application/pdf"});
   if(navigator.canShare && navigator.canShare({files: [file]})){
     try{ await navigator.share({files: [file], text}); return; }
     catch(e){ if(e && e.name === "AbortError") return; }

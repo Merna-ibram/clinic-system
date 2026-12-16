@@ -9,7 +9,7 @@ const W = 794, H = 1123, PAD = 34, FOOT = 26;
 const FONT = '"Tajawal",Tahoma,"Segoe UI",Arial,sans-serif';
 
 // blocks: {h: "عنوان"} | {p: "نص"} | {head: [...], rows: [[...]], empty: "لا يوجد"}
-export async function makePdf(filename, title, blocks, onProgress){
+export async function makePdf(filename, title, blocks, onProgress, opts = {}){
   await Promise.all([loadScript(H2C), loadScript(JSPDF)]);
   const stage = h("div", {style: "position:fixed;top:0;left:-20000px;width:" + W + "px;pointer-events:none"});
   document.body.append(stage);
@@ -24,6 +24,7 @@ export async function makePdf(filename, title, blocks, onProgress){
       if(onProgress) onProgress(i + 1, pages.length);
       await new Promise(r => setTimeout(r, 0));
     }
+    if(opts.blob) return pdf.output("blob");
     pdf.save(filename);
     return pages.length;
   } finally { stage.remove(); }
